@@ -85,11 +85,15 @@ open build/Transcriber.app
 
 Then, in the app:
 
-1. **Download the selected local models** in Setup or Settings (⌘,). The default
-   Whisper and 4B summary models need about 4.2 GB including runtimes. Downloads
-   show progress, validate checksums, and can resume after interruptions. Missing
-   models also download on first use. Apple and cloud alternatives remain in the
-   backend pickers; cloud API keys are stored in Keychain.
+1. **Complete first-run setup.** Choose **Use recommended settings** to record
+   your microphone and other apps with on-device processing, or **Customize
+   settings** to configure your own sources and providers. After granting macOS
+   access, use **Run audio test** to check both sources for 15 seconds without
+   saving audio. You can also run it later under **Setup and permissions**.
+   Choose **Download selected models** to set up offline processing now, or
+   **Download later** to fetch missing assets the first time you process a meeting.
+   The default models need about 4.2 GB plus supporting files. Downloads show
+   progress, verify checksums, and can resume after interruptions.
 2. **Start a meeting.** Give it a name (optional) and hit **Start**. A level
    meter and a permission/capture status card show what's being recorded.
 3. **Stop when you're done.** Transcription and summarization run automatically
@@ -192,12 +196,13 @@ choose **Retry summary**. An opted-in transcript is saved before summarization,
 so a summary failure does not discard completed transcription.
 
 **"It captured my voice but not the other side."**
-Open **Setup and permissions → System Audio Recording → Allow**. On macOS
+Open **Setup and permissions** in the main window. Under **System Audio Recording**,
+choose **Allow** or **Check access**. On macOS
 14.2+, the app uses an audio-only Core Audio tap; screen recording access is
 not required. In System Settings → Privacy & Security → Screen & System Audio
 Recording, enable Transcriber’s audio access. Quit and reopen the same app if
-macOS asks. Play sound in another app and click **Check audio again**; a green
-check means actual system audio was received. Silence alone cannot distinguish
+macOS asks. Play sound in another app and click **Check access**. A green
+check means Transcriber received system audio during the check. Silence alone cannot distinguish
 an idle app from missing permission. macOS 14.0–14.1 still uses Screen Recording.
 
 Local builds are ad-hoc signed by default. Rebuilding changes their code identity

@@ -40,7 +40,10 @@ successful acceptance checks. All generated audio is removed on normal exit.
 For isolated UI inspection:
 
 ```bash
-bash Validation/run.sh preview --empty  # onboarding
+bash Validation/run.sh preview --empty  # first-run configuration
+bash Validation/run.sh preview --setup --permissions
+bash Validation/run.sh preview --setup --permissions --audio-result
+bash Validation/run.sh preview --setup --downloads
 bash Validation/run.sh preview          # seeded summary detail
 bash Validation/run.sh preview --settings # local vocabulary and settings
 bash Validation/run.sh preview --settings --cloud # cloud disclosures and key fields
@@ -65,20 +68,29 @@ inspection; native button/material compositing can differ from the displayed win
 Permission onboarding acceptance (use the normal app with permissions not yet
 requested, or a separate test bundle ID; do not reset the user's permissions):
 
-1. Open Setup and permissions before starting a meeting. Click Allow for
-   Microphone and System Audio Recording (Screen Recording on macOS 14.0–14.1), and for Speech Recognition if using local
-   transcription. Each must trigger its macOS permission request without
-   creating a meeting or recording files.
-2. Grant access and play sound in another app during the system audio check.
-   A green checkmark requires actual audio; silence should show retry guidance.
-   Return from System Settings to check that the panel refreshes. If macOS
-   requires a relaunch, reopen the same app and check again. The request must
-   survive relaunch without requiring another Allow click.
-3. Deny access and verify that the row offers System Settings. For a previous
-   system audio denial, the initial Allow attempt should reveal the
-   Settings link even though macOS does not repeat the prompt.
-4. Disable an audio source or switch to cloud transcription in app Settings and
-   confirm that onboarding only offers the permissions needed by that setup.
+1. Launch a fresh install. Change the audio sources and backends on the first
+   screen, then continue. Quit and reopen between steps to confirm the choices
+   and current step persist. The menu bar should offer Continue setup until the
+   wizard finishes.
+2. Click Allow for the enabled audio sources and Speech Recognition if using
+   Apple Speech. Each request should use the system prompt without creating a
+   meeting or recording file. Play sound in another app during the system audio
+   check. A green checkmark requires an audible signal. Silence should offer a
+   retry and a System Settings link.
+3. Return from System Settings or relaunch if macOS asks. Microphone and Speech
+   status should refresh without prompting. System audio should offer **Check
+   access** after a previous request. A successful check should be remembered
+   across relaunch without automatically starting an audio tap.
+4. Run the 15-second audio test and speak into the selected microphone while
+   playing sound in another app. Check that each meter responds independently
+   and each detected source shows a result. Stop the test early, repeat with one
+   source disabled, and close the setup sheet during a test. Verify that capture
+   stops and that the meeting list and recordings folder gain no entries.
+5. Confirm selected model downloads begin only after clicking **Download selected
+   models**. Cancel and retry, then confirm **Finish setup** opens the main
+   window. Also try **Download later** and a provider combination with no
+   Transcriber model downloads. After completion, relaunch into the main window
+   and use **Setup and permissions** to revisit recording access.
 
 Final manual acceptance in the normal app still requires a real recording with
 microphone and system audio, Speech permission or a Deepgram key, and a usable

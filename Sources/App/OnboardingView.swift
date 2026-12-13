@@ -9,30 +9,184 @@ import ScreenCaptureKit
 import TranscriberCore
 #endif
 
-/// Request access before recording, without starting capture or creating files.
-/// Recheck when the user returns from System Settings.
-struct OnboardingView: View {
-    private enum PermissionStatus {
-        case notRequested, denied, allowed, unverified
+enum StartupSetupStep: Int {
+    static let key = "startupSetupStep"
+    case configuration = 1, permissions, downloads, complete
+}
+
+struct StartupSetupView: View {
+    @ObservedObject var vm: TranscriberViewModel
+    @Binding var step: StartupSetupStep
+    @EnvironmentObject private var audioTest: AudioTest
+    var saveSettings: (AppSettings) -> Bool = { _ in true }
+    @State private var customizing = false
+    @State private var settingsSaveFailed = false
+    @State private var downloading = false
+    @State private var requestingAccess = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Set up Transcriber").font(.title.bold())
+                Text(stepTitle).font(.headline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+
+            Divider()
+
+            if step == .configuration {
+                if customizing {
+                    SettingsView(vm: vm, initialSetup: true)
+                        .frame(maxHeight: .infinity)
+                } else {
+                    recommendedSettings
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if step == .permissions {
+                            Text("Allow the sources you plan to record. macOS manages these grants for Transcriber.")
+                                .foregroundStyle(.secondary)
+                            RecordingPermissionsView(vm: vm, onRequestActivityChanged: { requestingAccess = $0 })
+                            Text("You can revisit these permissions from the main window.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        } else if LocalModelSetupView.needsDownloads(vm.settings) {
+                            LocalModelSetupView(
+                                vm: vm,
+                                onDownloadActivityChanged: { downloading = $0 },
+                                finishSetup: { step = .complete }
+                            )
+                        } else {
+                            Text("Your selected services don’t need any Transcriber model downloads.")
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                if step != .configuration {
+                    Button("Back") { step = step == .downloads ? .permissions : .configuration }
+                        .disabled(downloading || requestingAccess || audioTest.isRunning)
+                } else if customizing {
+                    Button("Back") { customizing = false }
+                }
+                Spacer()
+                if step == .downloads {
+                    if !LocalModelSetupView.needsDownloads(vm.settings) {
+                        Button("Finish setup") { step = .complete }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                } else {
+                    if settingsSaveFailed {
+                        Text("Couldn’t save your settings. Try again.")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
+                    if step == .configuration && !customizing {
+                        Button("Customize settings") { customizing = true }
+                        Button("Use recommended settings", action: useRecommendedSettings)
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Continue", action: advance)
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(vm.settings.requestedSources.isEmpty || requestingAccess || audioTest.isRunning)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .frame(minWidth: 680, idealWidth: 800, minHeight: 530, idealHeight: 660)
+    }
+
+    private var recommendedSettings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Recommended settings").font(.title2.bold())
+            Label("Record your microphone and audio from other apps.", systemImage: "mic")
+            Label("Transcribe in English and summarize on this Mac with Whisper and Qwen.", systemImage: "desktopcomputer")
+            Label("Keep the summary. Delete the recording and transcript after a successful summary.", systemImage: "doc.text")
+            Text("You’ll choose recording permissions and when to download the models next.")
+                .foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func useRecommendedSettings() {
+        let defaults = AppSettings()
+        vm.updateSettings {
+            $0.captureMic = defaults.captureMic
+            $0.captureSystem = defaults.captureSystem
+            $0.inputDeviceID = defaults.inputDeviceID
+            $0.inputDeviceName = defaults.inputDeviceName
+            $0.transcriptionBackend = defaults.transcriptionBackend
+            $0.whisperModel = defaults.whisperModel
+            $0.language = defaults.language
+            $0.summaryBackend = defaults.summaryBackend
+            $0.summaryModel = defaults.summaryModel
+            $0.lastLocalSummaryModel = defaults.lastLocalSummaryModel
+            $0.keepAudioAfterSummary = defaults.keepAudioAfterSummary
+            $0.keepTranscriptAfterSummary = defaults.keepTranscriptAfterSummary
+            $0.notifyOnSummary = defaults.notifyOnSummary
+        }
+        advance()
+    }
+
+    private func advance() {
+        if step == .configuration {
+            settingsSaveFailed = !saveSettings(vm.settings)
+            if !settingsSaveFailed { step = .permissions }
+        } else {
+            step = .downloads
+        }
+    }
+
+    private var stepTitle: String {
+        switch step {
+        case .configuration: return "1 of 3 · Recording and processing"
+        case .permissions: return "2 of 3 · Recording permissions"
+        case .downloads: return "3 of 3 · Model downloads"
+        case .complete: return ""
+        }
+    }
+}
+
+/// Passive authorization checks on activation. Probes that can prompt for
+/// system access run only after an explicit action.
+struct RecordingPermissionsView: View {
+    private enum PermissionStatus: String {
+        case notRequested = "Not yet allowed"
+        case denied = "Permission needed"
+        case allowed = "Ready"
+        case previouslyVerified = "Previously verified"
+        case unverified = "Access not verified"
     }
 
     @ObservedObject var vm: TranscriberViewModel
+    var onRequestActivityChanged: (Bool) -> Void = { _ in }
+    @EnvironmentObject private var audioTest: AudioTest
     @Environment(\.externalActionsEnabled) private var enabled
-    @Environment(\.scenePhase) private var scenePhase
     @State private var micStatus = PermissionStatus.notRequested
-    @State private var systemStatus = PermissionStatus.notRequested
+    @State private var screenStatus = PermissionStatus.notRequested
     @State private var speechStatus = PermissionStatus.notRequested
     @State private var pendingPermission: String?
+    @State private var systemCheck: Task<Void, Never>?
     @SwiftUI.AppStorage("systemAudioAccessRequested") private var hasRequestedAudioAccess = false
+    @SwiftUI.AppStorage("systemAudioAccessVerified") private var hasVerifiedAudioAccess = false
     @SwiftUI.AppStorage("screenAccessRequested") private var hasRequestedScreenAccess = false
+    @State private var verifiedThisSession = false
     @State private var systemAccessDetail: String?
-    @State private var checkingScreenAccess = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Set up recording").font(.headline)
-            Text("Allow access to the audio you want to record. Choose your microphone, transcription, and summary options in Settings.")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
             if vm.settings.requestedSources.isEmpty {
                 Text("Choose at least one audio source in Settings before recording.").foregroundStyle(.orange)
             }
@@ -40,77 +194,109 @@ struct OnboardingView: View {
                 permission("Microphone", detail: "Records your voice.", status: micStatus, pane: "Microphone", request: requestMicrophone)
             }
             if vm.settings.captureSystem {
-                permission(systemPermissionName, detail: "Captures other people’s voices from apps. No video is captured or saved.", status: systemStatus, pane: "ScreenCapture", request: requestSystemAccess)
-                if let systemAccessDetail {
-                    Text(systemAccessDetail).font(.caption).foregroundStyle(.secondary)
-                }
-                if systemStatus != .notRequested {
-                    Button(checkingScreenAccess ? "Checking audio…" : "Check audio again", action: requestSystemAccess)
-                        .disabled(!enabled || checkingScreenAccess || vm.isRecording || vm.isStarting)
-                }
-                if systemStatus == .denied {
-                    Text("Enable Transcriber’s system audio access under Privacy & Security → Screen & System Audio Recording (Screen Recording on older macOS). If macOS asks, quit and reopen Transcriber to apply access.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                systemPermission
             }
             if vm.settings.transcriptionBackend == .local {
-                permission("Speech Recognition", detail: "Creates transcripts on this Mac. Speaker labels are estimates.", status: speechStatus, pane: "SpeechRecognition", request: requestSpeech)
-            } else if vm.settings.transcriptionBackend == .deepgram {
-                Text("Deepgram receives the recorded audio for transcription and speaker identification.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                Text("Whisper creates transcripts on this Mac after a one-time model download. Speaker labels are estimates.")
-                    .font(.callout).foregroundStyle(.secondary)
+                permission("Speech Recognition", detail: "Used by Apple Speech to transcribe on this Mac.", status: speechStatus, pane: "SpeechRecognition", request: requestSpeech)
             }
-            if vm.settings.summaryBackend == .local {
-                Text("Local summaries require macOS 26 or later with Apple Intelligence enabled.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else if vm.settings.summaryBackend == .localModel {
-                Text("Your selected summary model runs on this Mac. Download it once to create summaries offline.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("The transcript is sent to \(vm.settings.summaryBackend == .openai ? "OpenAI" : "Anthropic") for summarization. Add its API key in Settings before recording.")
-                    .font(.callout).foregroundStyle(.secondary)
+            if !vm.settings.requestedSources.isEmpty {
+                Divider()
+                AudioTestView(vm: vm, canStart: canRequest)
             }
-            if vm.settings.transcriptionBackend != .deepgram || vm.settings.summaryBackend == .localModel {
-                LocalModelSetupView(vm: vm)
-            }
-            Text(vm.settings.keepAudioAfterSummary || vm.settings.keepTranscriptAfterSummary
-                 ? "You have chosen to keep recordings or transcripts. You can change what is saved in Settings → Storage."
-                 : "Summaries are saved. Recordings and transcripts are deleted after a successful summary; unfinished meetings keep their recordings so you can try again.")
-                .font(.callout)
-            SettingsLink { Label("Open Settings", systemImage: "gearshape") }
         }
-        .padding(16)
-        .frame(maxWidth: 540, alignment: .leading)
-        .onAppear { refresh() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh() } }
+        .onChange(of: audioTest.reading?.heard.contains(.system)) { _, heard in
+            if #available(macOS 14.2, *), heard == true {
+                hasRequestedAudioAccess = true
+                hasVerifiedAudioAccess = true
+                verifiedThisSession = true
+                systemAccessDetail = nil
+            }
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: pendingPermission) { _, name in onRequestActivityChanged(name != nil) }
+        .onDisappear {
+            systemCheck?.cancel()
+            onRequestActivityChanged(false)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private var systemPermission: some View {
+        let status = systemStatus
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                permissionLabel(systemPermissionName, detail: "Records audio from other apps. No video is saved.", status: status)
+                Spacer()
+                Button(pendingPermission == systemPermissionName ? "Checking…" : status == .notRequested ? "Allow…" : "Check access", action: requestSystemAccess)
+                    .accessibilityLabel(status == .notRequested ? "Allow \(systemPermissionName)" : "Check \(systemPermissionName) access")
+                    .disabled(!canRequest)
+                if status == .denied || status == .unverified || status == .previouslyVerified {
+                    settingsButton(pane: "ScreenCapture")
+                }
+            }
+            if let systemAccessDetail {
+                Text(systemAccessDetail).font(.caption).foregroundStyle(.secondary)
+            } else if status == .denied || status == .unverified {
+                Text("If needed, grant access in System Settings → Privacy & Security, then reopen Transcriber when macOS asks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if #available(macOS 14.2, *), status == .notRequested {
+                Text("Play sound in another app while checking access. The check saves no audio.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var canRequest: Bool {
+        enabled && pendingPermission == nil && !audioTest.isRunning && !vm.isRecording && !vm.isStarting && !vm.isStopping
+    }
+
+    private var systemPermissionName: String {
+        if #available(macOS 14.2, *) { return "System Audio Recording" }
+        return "Screen Recording"
+    }
+
+    private var systemStatus: PermissionStatus {
+        guard #available(macOS 14.2, *) else { return screenStatus }
+        if verifiedThisSession { return .allowed }
+        if hasVerifiedAudioAccess { return .previouslyVerified }
+        return hasRequestedAudioAccess ? .unverified : .notRequested
+    }
+
+    private func permissionLabel(_ name: String, detail: String, status: PermissionStatus) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: status == .allowed ? "checkmark.circle.fill" : "lock.circle")
+                .foregroundStyle(status == .allowed ? Color.green : Color.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.subheadline.bold())
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(status.rawValue).font(.caption)
+                    .foregroundStyle(status == .allowed ? Color.green : Color.secondary)
+            }
+        }
     }
 
     private func permission(_ name: String, detail: String, status: PermissionStatus, pane: String, request: @escaping () -> Void) -> some View {
         HStack(alignment: .top) {
-            Image(systemName: status == .allowed ? "checkmark.circle.fill" : "lock.circle")
-                .foregroundStyle(status == .allowed ? Color.green : Color.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(.subheadline.bold())
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-                Text(status == .allowed ? "Ready" : status == .unverified ? "Audio not detected yet" : status == .denied ? "Permission needed" : "Not yet allowed")
-                    .font(.caption).foregroundStyle(status == .allowed ? Color.green : Color.secondary)
-            }
+            permissionLabel(name, detail: detail, status: status)
             Spacer()
             if status == .notRequested {
                 Button(pendingPermission == name ? "Requesting…" : "Allow…", action: request)
                     .accessibilityLabel("Allow \(name)")
-                    .disabled(!enabled || pendingPermission != nil)
+                    .disabled(!canRequest)
             } else if status == .denied {
-                Button("Open System Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }.disabled(!enabled)
+                settingsButton(pane: pane)
             }
         }
+    }
+
+    private func settingsButton(pane: String) -> some View {
+        Button("Open System Settings") {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .disabled(!enabled)
     }
 
     private func requestMicrophone() {
@@ -133,76 +319,59 @@ struct OnboardingView: View {
         }
     }
 
-    private var systemPermissionName: String {
-        if #available(macOS 14.2, *) { return "System Audio Recording" }
-        return "Screen Recording"
-    }
-
     private func requestSystemAccess() {
-        if #available(macOS 14.2, *) {
-            hasRequestedAudioAccess = true
-            refreshSystemAccess()
-        } else {
-            hasRequestedScreenAccess = true
-            systemStatus = CGRequestScreenCaptureAccess() ? .allowed : .denied
-            refreshScreenAccess()
-        }
-    }
-
-    private func refreshSystemAccess() {
-        guard !vm.isRecording, !vm.isStarting else { return }
-        if #available(macOS 14.2, *) {
-            // Remember the request across the restart required by System Settings.
-            // Never use screen preflight for the independent audio-only permission.
-            guard hasRequestedAudioAccess, !checkingScreenAccess else { return }
-            checkingScreenAccess = true
-            pendingPermission = systemPermissionName
-            systemAccessDetail = "Play sound in another app while access is checked. This check saves no audio."
-            Task { @MainActor in
-                defer { checkingScreenAccess = false; pendingPermission = nil }
-                do {
-                    if try await SystemAudioTap.checkAccess() {
-                        systemStatus = .allowed
-                        systemAccessDetail = "System audio received successfully."
-                    } else {
-                        systemStatus = .unverified
-                        systemAccessDetail = "No sound detected. Play audio in another app and check again. If it stays silent, enable System Audio Recording in System Settings, then quit and reopen Transcriber if macOS asks."
-                    }
-                } catch {
-                    systemStatus = .unverified
-                    systemAccessDetail = error.localizedDescription
-                }
+        guard canRequest else { return }
+        pendingPermission = systemPermissionName
+        systemCheck = Task { @MainActor in
+            defer {
+                systemCheck = nil
+                pendingPermission = nil
             }
-        } else {
-            refreshScreenAccess()
+            if #available(macOS 14.2, *) {
+                await checkAudioTap()
+            } else {
+                await checkScreenAccess()
+            }
         }
     }
 
-    private func refreshScreenAccess() {
-        let preflightAllowed = CGPreflightScreenCaptureAccess()
-        // CoreGraphics can retain a stale denial after access changes in
-        // System Settings. Once access has been requested, check the same
-        // ScreenCaptureKit API used by recording, without starting a stream.
-        // Do not run this on a fresh install: enumeration can prompt for access.
-        guard hasRequestedScreenAccess else {
-            if preflightAllowed { systemStatus = .allowed }
-            else if systemStatus == .allowed { systemStatus = .denied }
-            return
+    @available(macOS 14.2, *)
+    private func checkAudioTap() async {
+        hasRequestedAudioAccess = true
+        systemAccessDetail = "Play sound in another app while access is checked. This check saves no audio."
+        do {
+            verifiedThisSession = try await SystemAudioTap.checkAccess()
+            hasVerifiedAudioAccess = verifiedThisSession
+            systemAccessDetail = verifiedThisSession
+                ? "System audio received successfully."
+                : "No sound detected. Play audio in another app and check again. If it stays silent, check System Audio Recording in System Settings."
+        } catch is CancellationError {
+            systemAccessDetail = nil
+        } catch {
+            verifiedThisSession = false
+            hasVerifiedAudioAccess = false
+            systemAccessDetail = error.localizedDescription
         }
-        guard !checkingScreenAccess, pendingPermission != systemPermissionName else { return }
-        checkingScreenAccess = true
-        Task { @MainActor in
-            defer { checkingScreenAccess = false }
+    }
+
+    private func checkScreenAccess() async {
+        if !hasRequestedScreenAccess {
+            hasRequestedScreenAccess = true
+            screenStatus = CGRequestScreenCaptureAccess() ? .allowed : .denied
+        } else {
+            // Enumeration can see grants that CoreGraphics preflight misses.
             do {
                 _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                systemStatus = .allowed
+                screenStatus = .allowed
+                systemAccessDetail = nil
             } catch {
-                let error = error as NSError
-                if error.domain == SCStreamErrorDomain,
-                   error.code == SCStreamError.Code.userDeclined.rawValue {
-                    systemStatus = .denied
-                } else if preflightAllowed {
-                    systemStatus = .allowed
+                let streamError = error as NSError
+                if streamError.domain == SCStreamErrorDomain,
+                   streamError.code == SCStreamError.Code.userDeclined.rawValue {
+                    screenStatus = .denied
+                } else {
+                    screenStatus = CGPreflightScreenCaptureAccess() ? .allowed : .unverified
+                    systemAccessDetail = error.localizedDescription
                 }
             }
         }
@@ -215,11 +384,17 @@ struct OnboardingView: View {
         case .undetermined: micStatus = .notRequested
         default: micStatus = .denied
         }
-        refreshSystemAccess()
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized: speechStatus = .allowed
         case .notDetermined: speechStatus = .notRequested
         default: speechStatus = .denied
+        }
+        if #unavailable(macOS 14.2) {
+            if CGPreflightScreenCaptureAccess() {
+                screenStatus = .allowed
+            } else if hasRequestedScreenAccess && screenStatus == .notRequested {
+                screenStatus = .unverified
+            }
         }
     }
 }

@@ -15,6 +15,23 @@ struct PreviewApp {
     }
 }
 
+private struct StartupSetupPreview: View {
+    let vm: TranscriberViewModel
+    @State private var step: StartupSetupStep = {
+        if CommandLine.arguments.contains("--downloads") { return .downloads }
+        if CommandLine.arguments.contains("--permissions") { return .permissions }
+        return .configuration
+    }()
+
+    var body: some View {
+        if step == .complete {
+            ContentView(vm: vm)
+        } else {
+            StartupSetupView(vm: vm, step: $step)
+        }
+    }
+}
+
 @MainActor
 private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
@@ -53,7 +70,17 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         let model = makeModel()
         self.model = model
         let settings = CommandLine.arguments.contains("--settings")
-        let content: AnyView = settings ? AnyView(SettingsView(vm: model)) : AnyView(ContentView(vm: model))
+        let content: AnyView
+        if settings {
+            content = AnyView(SettingsView(vm: model))
+        } else if CommandLine.arguments.contains("--empty") || CommandLine.arguments.contains("--setup") {
+            content = AnyView(StartupSetupPreview(vm: model))
+        } else {
+            content = AnyView(ContentView(vm: model))
+        }
+        let audioResult = CommandLine.arguments.contains("--audio-result")
+            ? AudioTest.Reading(heard: [.mic])
+            : nil
         let root = VStack(spacing: 0) {
             HStack {
                 Image(systemName: "eye")
@@ -66,6 +93,7 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         }
         .environment(\.localModelDownloadsEnabled, false)
         .environment(\.externalActionsEnabled, false)
+        .environmentObject(AudioTest(reading: audioResult))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: settings ? 760 : 1000, height: settings ? 900 : 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)

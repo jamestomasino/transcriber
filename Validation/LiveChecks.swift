@@ -30,11 +30,13 @@ struct LiveChecks {
         if #available(macOS 14.2, *) {
             if CommandLine.arguments.contains("--system-audio") {
                 try await checkSystem(root: root, speech: speech)
+                try await checkAudioMonitor(speech: speech)
             } else {
                 print("SKIP live system capture: use --system-audio to opt into audio-only permission and recording")
             }
         } else if CGPreflightScreenCaptureAccess() {
             try await checkSystem(root: root, speech: speech)
+            try await checkAudioMonitor(speech: speech)
         } else {
             print("SKIP live system capture: Screen Recording permission is not granted")
         }
@@ -95,12 +97,7 @@ struct LiveChecks {
             }
             throw error
         }
-        let player = Process()
-        player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-        player.arguments = [speech.path]
-        try player.run()
-        while player.isRunning { try await Task.sleep(nanoseconds: 200_000_000) }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        try await play(speech)
         let audio = try await session.stop()
         guard let file = audio.system else { throw SpeechError("System audio produced no file") }
         let recorded = try AVAudioFile(forReading: file)
@@ -111,6 +108,39 @@ struct LiveChecks {
         let audible = (0..<Int(buffer.frameLength)).contains { abs(samples[$0]) > 0.001 }
         guard audible else { throw SpeechError("System recording contains only silence") }
         print("✓ Live system capture records audible system output")
+    }
+
+    static func checkAudioMonitor(speech: URL) async throws {
+        let capture = AVAudioCapture()
+        let session: any AudioCaptureSession
+        do { session = try await capture.startMonitoring(sources: [.system]) }
+        catch {
+            if capture.status[.system] == .noDisplayAvailable {
+                print("SKIP live audio monitor: ScreenCaptureKit reports no available display")
+                return
+            }
+            throw error
+        }
+        do { try await play(speech) }
+        catch {
+            _ = try? await session.stop()
+            throw error
+        }
+        let levels = capture.takeMonitoringLevels()
+        let duringTest = session.audio
+        let afterTest = try await session.stop()
+        guard levels[.system, default: 0] > 0.001 else { throw SpeechError("Audio monitor did not detect the fixture") }
+        guard duringTest.fileURLs.isEmpty, afterTest.fileURLs.isEmpty else { throw SpeechError("Audio monitor produced a recording file") }
+        print("✓ Live audio monitor detects system output with no recording files")
+    }
+
+    static func play(_ speech: URL) async throws {
+        let player = Process()
+        player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+        player.arguments = [speech.path]
+        try player.run()
+        while player.isRunning { try await Task.sleep(nanoseconds: 200_000_000) }
+        try await Task.sleep(nanoseconds: 300_000_000)
     }
 
 }

@@ -12,6 +12,7 @@ import TranscriberCore
 /// user can actually read the artifact the app produces.
 struct ContentView: View {
     @ObservedObject var vm: TranscriberViewModel
+    @EnvironmentObject private var audioTest: AudioTest
 
     /// Local UI state (the meeting name to start with). This `@State` use is
     /// exactly the macro that the build's SDK-fallback exists for, so it is
@@ -51,7 +52,28 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showSetup) {
-            VStack { OnboardingView(vm: vm); Button("Done") { showSetup = false }.padding() }.frame(width: 560)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Setup and permissions").font(.headline)
+                        RecordingPermissionsView(vm: vm)
+                        if LocalModelSetupView.needsDownloads(vm.settings) {
+                            Divider()
+                            LocalModelSetupView(vm: vm)
+                        }
+                        SettingsLink { Label("Open Settings", systemImage: "gearshape") }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(idealHeight: 420)
+                Divider()
+                Button("Done") { showSetup = false }
+                    .keyboardShortcut(.defaultAction)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding()
+            }
+            .frame(width: 560)
         }
         .onAppear { selection = selection ?? vm.meetings.first?.id; vm.startLevelMeter() }
         .onChange(of: vm.meetings.map(\.id)) { _, ids in
@@ -63,7 +85,13 @@ struct ContentView: View {
     @ViewBuilder
     private var detailPlaceholder: some View {
         if vm.meetings.isEmpty {
-            ScrollView { OnboardingView(vm: vm).frame(maxWidth: .infinity) }
+            VStack(spacing: 8) {
+                Image(systemName: "waveform").font(.largeTitle)
+                Text("No meetings yet").font(.headline)
+                Text("Start a recording to create your first meeting.")
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "doc.text.magnifyingglass")
@@ -115,7 +143,7 @@ struct ContentView: View {
                     Label("Start recording", systemImage: "mic.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(vm.settings.requestedSources.isEmpty || vm.isStarting || vm.isStopping)
+                .disabled(vm.settings.requestedSources.isEmpty || vm.isStarting || vm.isStopping || audioTest.isRunning)
             }
         }
         .padding(12)
@@ -254,7 +282,7 @@ struct ContentView: View {
 /// A single labelled level meter. `level` is 0...1; the filled portion scales
 /// with it. When `active` is false (that source failed to start) the bar shows
 /// a muted "off" state instead of a live level.
-private struct LevelBar: View {
+struct LevelBar: View {
     let title: String
     let level: Float
     let icon: String

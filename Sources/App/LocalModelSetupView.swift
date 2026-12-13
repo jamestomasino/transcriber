@@ -34,54 +34,154 @@ struct LocalModelDownloadBanner: View {
 }
 
 struct LocalModelSetupView: View {
+    private struct Selection: Equatable {
+        let whisper: String?
+        let speakerIdentification: Bool
+        let summary: String?
+
+        init(settings: AppSettings) {
+            whisper = settings.transcriptionBackend == .whisper ? settings.whisperModel : nil
+            speakerIdentification = settings.transcriptionBackend != .deepgram
+            summary = settings.summaryBackend == .localModel ? settings.summaryModel : nil
+        }
+
+        var needsDownloads: Bool { speakerIdentification || summary != nil }
+
+        func prepare() async throws {
+            if let whisper {
+                guard let spec = WhisperCatalog.spec(id: whisper), spec.sha256 != nil else {
+                    throw LocalInferenceError("Select a supported Whisper model.")
+                }
+                _ = try await LocalModelAssets.shared.ensure(spec)
+                _ = try await LocalModelAssets.shared.runtime(whisper: true)
+            }
+            if speakerIdentification { _ = try await SpeakerAssets.prepare() }
+            if let summary {
+                let option = try await SummaryModelRegistry.shared.option(id: summary)
+                guard SummaryModelFit.fits(option, memoryBytes: ProcessInfo.processInfo.physicalMemory) else {
+                    throw LocalInferenceError("Choose a smaller summary model for this Mac.")
+                }
+                _ = try await LocalModelAssets.shared.ensure(option.asset)
+                _ = try await LocalModelAssets.shared.runtime(whisper: false)
+            }
+        }
+    }
+
     @ObservedObject var vm: TranscriberViewModel
+    var onDownloadActivityChanged: (Bool) -> Void = { _ in }
+    var finishSetup: (() -> Void)?
     @ObservedObject private var status = LocalModelStatus.shared
     @Environment(\.localModelDownloadsEnabled) private var enabled
-    @State private var downloading = false
     @State private var message: String?
+    @State private var readySelection: Selection?
     @State private var task: Task<Void, Never>?
+
+    static func needsDownloads(_ settings: AppSettings) -> Bool {
+        Selection(settings: settings).needsDownloads
+    }
+
+    private var selection: Selection { Selection(settings: vm.settings) }
+    private var ready: Bool { readySelection == selection }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(vm.settings.transcriptionBackend == .local && vm.settings.summaryBackend != .localModel
+        VStack(alignment: .leading, spacing: 12) {
+            Text(selection.whisper == nil && selection.summary == nil
                  ? "Download speaker identification tools once to label voices on this Mac."
                  : "Download the models needed for your on-device options. Once downloaded, they work offline.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button(downloading ? "Downloading…" : "Download selected models") {
-                    let requested = vm.settings
-                    downloading = true; message = nil
-                    task = Task {
-                        do {
-                            if requested.transcriptionBackend == .whisper {
-                                guard let spec = WhisperCatalog.spec(id: requested.whisperModel), spec.sha256 != nil else { throw LocalInferenceError("Select a supported Whisper model.") }
-                                _ = try await LocalModelAssets.shared.ensure(spec)
-                                _ = try await LocalModelAssets.shared.runtime(whisper: true)
-                            }
-                            if requested.transcriptionBackend != .deepgram { _ = try await SpeakerAssets.prepare() }
-                            if requested.summaryBackend == .localModel {
-                                let option = try await SummaryModelRegistry.shared.option(id: requested.summaryModel)
-                                guard SummaryModelFit.fits(option, memoryBytes: ProcessInfo.processInfo.physicalMemory) else { throw LocalInferenceError("Choose a smaller summary model for this Mac.") }
-                                _ = try await LocalModelAssets.shared.ensure(option.asset)
-                                _ = try await LocalModelAssets.shared.runtime(whisper: false)
-                            }
-                            message = "Your selected models are ready to use offline."
-                        } catch { message = error is CancellationError ? "Download cancelled. You can retry it later." : error.localizedDescription }
-                        downloading = false; task = nil
+                .font(.callout).foregroundStyle(.secondary)
+
+            if finishSetup != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let id = selection.whisper, let model = WhisperCatalog.spec(id: id) {
+                        Label("Whisper \(model.displayName)", systemImage: "text.quote")
                     }
-                }.disabled(downloading || !enabled)
-                if downloading { Button("Cancel") { task?.cancel() } }
+                    if selection.speakerIdentification {
+                        Label("Speaker identification · about 65 MB", systemImage: "person.wave.2")
+                    }
+                    if let id = selection.summary {
+                        Label(SummaryModelCatalog.spec(id: id)?.displayName ?? "Selected summary model", systemImage: "doc.text")
+                    }
+                }
+                .font(.callout)
             }
-            if let activity = status.activity { Text(displayModelText(activity)).font(.caption); ProgressView(value: status.fraction) }
-            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+
+            if let activity = status.activity {
+                Text(displayModelText(activity)).font(.caption)
+                ProgressView(value: status.fraction)
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
+
             DisclosureGroup("Download details") {
+                HStack {
+                    if selection.whisper != nil {
+                        Link("Whisper model source", destination: URL(string: "https://huggingface.co/ggerganov/whisper.cpp")!)
+                    }
+                    if selection.summary != nil {
+                        Link("Qwen model and license", destination: URL(string: "https://huggingface.co/Qwen/Qwen3.5-4B")!)
+                    }
+                }
+                .font(.caption)
+                if finishSetup == nil && selection.whisper != nil && selection.summary != nil {
+                    Text("The standard Whisper and Qwen models together need about 4.2 GB, plus supporting files.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if finishSetup == nil && selection.speakerIdentification {
+                    Text("Speaker identification needs about 65 MB.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if finishSetup != nil && !ready {
+                Text("If you download later, any missing models will download when you process your first meeting.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
             HStack {
-                Link("Whisper model source", destination: URL(string: "https://huggingface.co/ggerganov/whisper.cpp")!)
-                Link("Qwen model and license", destination: URL(string: "https://huggingface.co/Qwen/Qwen3.5-4B")!)
-            }.font(.caption)
-            Text(vm.settings.transcriptionBackend == .local && vm.settings.summaryBackend != .localModel
-                 ? "Speaker identification needs about 65 MB. It also downloads automatically the first time you process a meeting."
-                 : "The standard Whisper and Qwen models together need about 4.2 GB, plus supporting files. Other choices may need more space. Missing downloads also start when you first process a meeting with these options.")
-                .font(.caption).foregroundStyle(.secondary)
+                if let finishSetup, ready {
+                    Button("Finish setup", action: finishSetup)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button(task == nil ? "Download selected models" : "Downloading…", action: download)
+                        .disabled(task != nil || !enabled)
+                    if task != nil {
+                        Button("Cancel download") { task?.cancel() }
+                    } else if let finishSetup {
+                        Button("Download later", action: finishSetup)
+                    }
+                }
+            }
+        }
+        .onChange(of: selection) { _, _ in
+            readySelection = nil
+            message = nil
+            if finishSetup != nil { task?.cancel() }
+        }
+        .onDisappear {
+            if finishSetup != nil {
+                task?.cancel()
+                onDownloadActivityChanged(false)
+            }
+        }
+    }
+
+    private func download() {
+        let requested = selection
+        message = nil
+        onDownloadActivityChanged(true)
+        task = Task {
+            defer {
+                task = nil
+                onDownloadActivityChanged(false)
+            }
+            do {
+                try await requested.prepare()
+                try Task.checkCancellation()
+                readySelection = requested
+                message = "Your selected models are ready to use offline."
+            } catch is CancellationError {
+                message = "Download cancelled. You can retry it later."
+            } catch {
+                message = error.localizedDescription
             }
         }
     }

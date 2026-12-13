@@ -11,11 +11,16 @@ struct TranscriberApp: App {
     /// Core Audio system capture and the real pipeline processor (chosen from
     /// the user's settings).
     @StateObject private var vm: TranscriberViewModel
+    @StateObject private var audioTest = AudioTest()
+    @SwiftUI.AppStorage(StartupSetupStep.key) private var setupStep = StartupSetupStep.configuration
     @Environment(\.openWindow) private var openWindow
+    private let settingsStore: SettingsStore
 
     init() {
         let settingsStore = SettingsStore(url: Self.settingsURL)
+        self.settingsStore = settingsStore
         let settings = settingsStore.load()
+        let hasSavedSettings = FileManager.default.fileExists(atPath: Self.settingsURL.path)
         let storageError: String?
         do {
             try AppStorage.prepare(settings: settings)
@@ -74,10 +79,17 @@ struct TranscriberApp: App {
            let id = UUID(uuidString: arguments[index + 1]) {
             Task { @MainActor in _ = await model.reprocessSpeakers(id: id) }
         }
-        // Ask for the banner permission once, on launch, so the first finished
-        // meeting can actually post. Idempotent — macOS won't re-prompt after
-        // the user has decided.
-        if settings.notifyOnSummary { MeetingNotifications.requestAuthorization() }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: StartupSetupStep.key) == nil {
+            // Previous releases have no setup marker. Keep configured installations
+            // out of the first-run flow, even if their meeting list is empty.
+            let initialStep: StartupSetupStep = hasSavedSettings || !model.meetings.isEmpty ? .complete : .configuration
+            defaults.set(initialStep.rawValue, forKey: StartupSetupStep.key)
+        }
+        if defaults.integer(forKey: StartupSetupStep.key) == StartupSetupStep.complete.rawValue,
+           model.settings.notifyOnSummary {
+            MeetingNotifications.requestAuthorization()
+        }
     }
 
     /// Run inside the app's existing Speech authorization, using only synthetic
@@ -107,7 +119,19 @@ struct TranscriberApp: App {
 
     var body: some Scene {
         Window("Transcriber", id: "main") {
-            ContentView(vm: vm)
+            Group {
+                if setupStep == .complete {
+                    ContentView(vm: vm)
+                } else {
+                    StartupSetupView(vm: vm, step: $setupStep, saveSettings: settingsStore.save)
+                }
+            }
+            .environmentObject(audioTest)
+            .onChange(of: setupStep) { _, step in
+                if step == .complete && vm.settings.notifyOnSummary {
+                    MeetingNotifications.requestAuthorization()
+                }
+            }
         }
         .windowResizability(.contentMinSize)
         .windowStyle(.automatic)
@@ -118,10 +142,16 @@ struct TranscriberApp: App {
             }
         }
 
-        // The settings window (⌘, / Transcriber ▸ Settings): the only place a
-        // user configures backends, models, retention, and API keys.
         Settings {
-            SettingsView(vm: vm)
+            if setupStep == .complete {
+                SettingsView(vm: vm)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Complete setup to open Settings.")
+                    Button("Continue setup", action: showMainWindow)
+                }
+                .padding(24)
+            }
         }
 
         // A menu-bar item with a live Start/Stop so a meeting can be started or
@@ -138,16 +168,17 @@ struct TranscriberApp: App {
                 Button("Stop recording") { vm.stop() }
                     .disabled(vm.isStarting || vm.isStopping)
                     .keyboardShortcut(".", modifiers: .command)
+            } else if setupStep != .complete {
+                Button("Continue setup", action: showMainWindow)
             } else {
                 Button("Start recording") { vm.start(title: nil) }
-                    .disabled(vm.settings.requestedSources.isEmpty || vm.isStarting || vm.isStopping)
+                    .disabled(vm.settings.requestedSources.isEmpty || vm.isStarting || vm.isStopping || audioTest.isRunning)
                     .keyboardShortcut("m", modifiers: [.command, .shift])
             }
             Divider()
-            SettingsLink { Text("Settings…") }
-            Button("Open Transcriber") {
-                openWindow(id: "main")
-                NSApp.activate(ignoringOtherApps: true)
+            if setupStep == .complete {
+                SettingsLink { Text("Settings…") }
+                Button("Open Transcriber", action: showMainWindow)
             }
             Button("Quit") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
@@ -155,6 +186,11 @@ struct TranscriberApp: App {
             Image(systemName: vm.isRecording ? "record.circle" : "waveform.circle").accessibilityLabel("Transcriber")
         }
         .menuBarExtraStyle(.menu)
+    }
+
+    private func showMainWindow() {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     static var settingsURL: URL {

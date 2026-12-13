@@ -29,6 +29,7 @@ extension EnvironmentValues {
 struct SettingsView: View {
     @Environment(\.externalActionsEnabled) private var externalActionsEnabled
     @ObservedObject var vm: TranscriberViewModel
+    var initialSetup = false
     @State private var inputDevices: [AudioInputDevice] = []
 
     /// A `Binding` that reads from `vm.settings` and writes through
@@ -80,7 +81,7 @@ struct SettingsView: View {
                     Text("Meetings already waiting or being prepared keep their earlier choices. Cancel their current attempt and try again to apply changes.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                StorageDirectoryRow(vm: vm)
+                if !initialSetup { StorageDirectoryRow(vm: vm) }
             } header: {
                 Text("Storage")
             }
@@ -123,38 +124,40 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Local vocabulary") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Names, organizations, products, projects and acronyms")
-                    ZStack(alignment: .topLeading) {
-                        if vm.settings.transcriptionVocabulary.isEmpty {
-                            Text("Acme\nProject Atlas\nNorthstar")
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 5).padding(.vertical, 8)
-                                .allowsHitTesting(false)
+            if !initialSetup {
+                Section("Local vocabulary") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Names, organizations, products, projects and acronyms")
+                        ZStack(alignment: .topLeading) {
+                            if vm.settings.transcriptionVocabulary.isEmpty {
+                                Text("Acme\nProject Atlas\nNorthstar")
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 5).padding(.vertical, 8)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: binding(\.transcriptionVocabulary))
+                                .scrollContentBackground(.hidden)
+                                .frame(height: 110)
+                                .accessibilityLabel("Local vocabulary words")
                         }
-                        TextEditor(text: binding(\.transcriptionVocabulary))
-                            .scrollContentBackground(.hidden)
-                            .frame(height: 110)
-                            .accessibilityLabel("Local vocabulary words")
-                    }
-                    .background(.background)
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-                    Text("Add names and terms you use often, one per line. Your changes are saved automatically and help Whisper recognize their spelling.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    let vocabulary = TranscriptionVocabulary(vm.settings.transcriptionVocabulary)
-                    Text("\(vocabulary.terms.count) saved · \(vocabulary.includedTerms.count) used for transcription")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if vocabulary.omittedCount > 0 {
-                        Text("\(vocabulary.omittedCount) terms do not fit. Put the most important names first or shorten the list.")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    if vm.settings.transcriptionBackend != .whisper {
-                        Text("These terms are used with Whisper. They stay saved when you choose another transcription service.")
+                        .background(.background)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
+                        Text("Add names and terms you use often, one per line. Your changes are saved automatically and help Whisper recognize their spelling.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        let vocabulary = TranscriptionVocabulary(vm.settings.transcriptionVocabulary)
+                        Text("\(vocabulary.terms.count) saved · \(vocabulary.includedTerms.count) used for transcription")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if vocabulary.omittedCount > 0 {
+                            Text("\(vocabulary.omittedCount) terms do not fit. Put the most important names first or shorten the list.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                        if vm.settings.transcriptionBackend != .whisper {
+                            Text("These terms are used with Whisper. They stay saved when you choose another transcription service.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Applies to new transcripts. To use updated spellings for an earlier meeting, choose Transcribe again when its recording is saved.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Applies to new transcripts. To use updated spellings for an earlier meeting, choose Transcribe again when its recording is saved.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
@@ -170,7 +173,12 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if vm.settings.summaryBackend == .localModel {
-                    SummaryModelSelectionView(vm: vm)
+                    if initialSetup {
+                        Text(SummaryModelCatalog.spec(id: vm.settings.summaryModel)?.displayName ?? "Selected local model")
+                            .font(.subheadline)
+                    } else {
+                        SummaryModelSelectionView(vm: vm)
+                    }
                     Text("Requires at least 8 GB of memory. Allow extra time for longer meetings and when other apps are busy.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -186,21 +194,21 @@ struct SettingsView: View {
                 }
             }
 
-            if vm.settings.transcriptionBackend != .deepgram || vm.settings.summaryBackend == .localModel {
+            if !initialSetup && LocalModelSetupView.needsDownloads(vm.settings) {
                 Section("On-device downloads") { LocalModelSetupView(vm: vm) }
             }
 
             Section("General") {
-                Toggle("Show brief status messages", isOn: binding(\.showToasts))
+                if !initialSetup { Toggle("Show brief status messages", isOn: binding(\.showToasts)) }
                 Toggle("Notify when a summary is ready", isOn: binding(\.notifyOnSummary))
             }
         }
         .onAppear { if externalActionsEnabled { inputDevices = AudioDevices.inputs() } }
         .onChange(of: vm.settings.notifyOnSummary) { _, enabled in
-            if enabled && externalActionsEnabled { MeetingNotifications.requestAuthorization() }
+            if enabled && externalActionsEnabled && !initialSetup { MeetingNotifications.requestAuthorization() }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 440, minHeight: 520)
+        .frame(minWidth: 440, minHeight: initialSetup ? nil : 520)
     }
 }
 

@@ -45,6 +45,7 @@ APP_SRC=(
   Sources/App/SystemAudioTap.swift
   Sources/App/HTTPClient.swift
   Sources/App/AudioDevices.swift
+  Sources/App/AudioTest.swift
   Sources/App/AudioPreparation.swift
   Sources/App/OnboardingView.swift
   Sources/App/LocalTranscriber.swift
@@ -138,8 +139,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>      <string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
-    <key>CFBundleShortVersionString</key> <string>0.1.0</string>
-    <key>CFBundleVersion</key>         <string>1</string>
+    <key>CFBundleShortVersionString</key> <string>0.2.0</string>
+    <key>CFBundleVersion</key>         <string>2</string>
     <key>LSMinimumSystemVersion</key>  <string>${MIN_MACOS}</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>NSPrincipalClass</key>        <string>NSApplication</string>

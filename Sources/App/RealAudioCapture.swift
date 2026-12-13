@@ -54,8 +54,19 @@ final class AVAudioCapture: AudioCapture, @unchecked Sendable {
         return _levels[source] ?? 0
     }
 
-    private func setLevel(_ source: AudioSource, _ v: Float) {
-        lock.lock(); _levels[source] = v; lock.unlock()
+    private func setLevel(_ source: AudioSource, _ value: Float, keepPeak: Bool) {
+        lock.lock()
+        _levels[source] = keepPeak ? max(_levels[source] ?? 0, value) : value
+        lock.unlock()
+    }
+
+    /// Read the strongest signal since the previous audio-test refresh.
+    func takeMonitoringLevels() -> [AudioSource: Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        let levels = _levels
+        _levels.removeAll()
+        return levels
     }
 
     private func setStatus(_ source: AudioSource, _ e: AudioCaptureError?) {
@@ -66,13 +77,21 @@ final class AVAudioCapture: AudioCapture, @unchecked Sendable {
 
     func start(sources: Set<AudioSource>, directory: URL) async throws -> AudioCaptureSession {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return try await startCapture(sources: sources, directory: directory)
+    }
+
+    func startMonitoring(sources: Set<AudioSource>) async throws -> AudioCaptureSession {
+        try await startCapture(sources: sources, directory: nil)
+    }
+
+    private func startCapture(sources: Set<AudioSource>, directory: URL?) async throws -> AudioCaptureSession {
         lock.lock(); _status = [:]; _levels = [:]; lock.unlock()
 
         // The session reports live levels back to us via this sink.
         let session = AVCaptureSession(directory: directory, errorSink: { [weak self] source, error in
             self?.setStatus(source, error)
         }, levelSink: { [weak self] source, v in
-            self?.setLevel(source, v)
+            self?.setLevel(source, v, keepPeak: directory == nil)
         })
 
         var startedAny = false
@@ -85,7 +104,7 @@ final class AVAudioCapture: AudioCapture, @unchecked Sendable {
                 setStatus(.mic, Self.error(for: .mic, error))
             }
         }
-        if sources.contains(.system) {
+        if sources.contains(.system) && (directory != nil || !Task.isCancelled) {
             do {
                 try await session.startSystemAudio()
                 startedAny = true
@@ -124,7 +143,8 @@ final class AVAudioCapture: AudioCapture, @unchecked Sendable {
 
 /// A running capture: an optional mic engine and a system audio tap or legacy SCStream.
 final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
-    private let directory: URL
+    // A monitor uses the same device and callbacks with no file destination.
+    private let directory: URL?
     private let levelSink: (AudioSource, Float) -> Void
     private let errorSink: (AudioSource, AudioCaptureError) -> Void
     private let startedAt = Date()
@@ -144,7 +164,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
     private var sysStarted = false
     private let systemQueue = DispatchQueue(label: "Transcriber.systemAudio")
 
-    init(directory: URL, errorSink: @escaping (AudioSource, AudioCaptureError) -> Void, levelSink: @escaping (AudioSource, Float) -> Void) {
+    init(directory: URL?, errorSink: @escaping (AudioSource, AudioCaptureError) -> Void, levelSink: @escaping (AudioSource, Float) -> Void) {
         self.directory = directory
         self.errorSink = errorSink
         self.levelSink = levelSink
@@ -155,7 +175,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
     func startMic(deviceUID: String?) async throws {
         // Permission (macOS).
         var perm = AVAudioApplication.shared.recordPermission
-        if perm == .undetermined {
+        if perm == .undetermined && directory != nil {
             let granted = await withCheckedContinuation { cont in
                 AVAudioApplication.requestRecordPermission { cont.resume(returning: $0) }
             }
@@ -182,7 +202,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
             throw AudioCaptureError.sourceFailed(source: .mic, detail: "No input device / invalid format.")
         }
 
-        let url = directory.appendingPathComponent("mic.caf")
+        let url = directory?.appendingPathComponent("mic.caf")
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: format.sampleRate,
@@ -191,10 +211,10 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
             AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsNonInterleaved: false,
         ]
-        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let file = try url.map { try AVAudioFile(forWriting: $0, settings: settings) }
         var started = false
         defer {
-            if !started {
+            if !started, let file, let url {
                 Self.closeAudioFile(file)
                 try? FileManager.default.removeItem(at: url)
             }
@@ -203,7 +223,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
         let sink = levelSink
         let failure = errorSink
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            do { try file.write(from: buffer) } catch { failure(.mic, .sourceFailed(source: .mic, detail: error.localizedDescription)) }
+            do { try file?.write(from: buffer) } catch { failure(.mic, .sourceFailed(source: .mic, detail: error.localizedDescription)) }
             sink(.mic, Self.rms(of: buffer))
         }
 
@@ -246,7 +266,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
         config.width = 2
         config.height = 2
 
-        let url = directory.appendingPathComponent("system.caf")
+        let url = directory?.appendingPathComponent("system.caf")
         // SC delivers float32 deinterleaved PCM; write it as such.
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -256,10 +276,10 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
             AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsNonInterleaved: false,
         ]
-        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let file = try url.map { try AVAudioFile(forWriting: $0, settings: settings) }
         var started = false
         defer {
-            if !started {
+            if !started, let file, let url {
                 Self.closeAudioFile(file)
                 try? FileManager.default.removeItem(at: url)
             }
@@ -301,16 +321,18 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
     @available(macOS 14.2, *)
     private func startAudioTap() throws {
         let tap = try SystemAudioTap()
-        let url = directory.appendingPathComponent("system.caf")
+        let url = directory?.appendingPathComponent("system.caf")
         var file: AVAudioFile?
         do {
-            let output = try AVAudioFile(forWriting: url, settings: tap.format.settings,
-                                         commonFormat: tap.format.commonFormat, interleaved: tap.format.isInterleaved)
+            let output = try url.map {
+                try AVAudioFile(forWriting: $0, settings: tap.format.settings,
+                                commonFormat: tap.format.commonFormat, interleaved: tap.format.isInterleaved)
+            }
             file = output
             let failure = errorSink
             let levels = levelSink
             try tap.start { buffer in
-                do { try output.write(from: buffer) }
+                do { try output?.write(from: buffer) }
                 catch { failure(.system, .sourceFailed(source: .system, detail: error.localizedDescription)) }
                 levels(.system, SystemAudioTap.level(buffer))
             }
@@ -323,7 +345,7 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
         } catch {
             tap.stop()
             if let file { Self.closeAudioFile(file) }
-            try? FileManager.default.removeItem(at: url)
+            if let url { try? FileManager.default.removeItem(at: url) }
             throw error
         }
     }
@@ -331,8 +353,8 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
     var audio: CapturedAudio {
         lock.lock(); defer { lock.unlock() }
         var files: [AudioSource: URL] = [:]
-        if micStarted { files[.mic] = directory.appendingPathComponent("mic.caf") }
-        if sysStarted { files[.system] = directory.appendingPathComponent("system.caf") }
+        if micStarted { files[.mic] = directory?.appendingPathComponent("mic.caf") }
+        if sysStarted { files[.system] = directory?.appendingPathComponent("system.caf") }
         return CapturedAudio(fileURLs: files, startOffsets: startOffsets)
     }
 
@@ -402,15 +424,15 @@ final class AVCaptureSession: AudioCaptureSession, @unchecked Sendable {
 
 // MARK: - System audio delegate (SCStream)
 
-/// Receives SCStream audio sample buffers and writes them to an `AVAudioFile`.
+/// Receives SCStream audio buffers and writes them when recording to a file.
 /// SC delivers `CMSampleBuffer`s of float32 PCM; we convert to
 /// `AVAudioPCMBuffer` and write.
 final class SystemAudioDelegate: NSObject, SCStreamDelegate, SCStreamOutput {
-    private let file: AVAudioFile
+    private let file: AVAudioFile?
     private let levelSink: (Float) -> Void
     private let errorSink: (Error) -> Void
 
-    init(file: AVAudioFile, errorSink: @escaping (Error) -> Void, levelSink: @escaping (Float) -> Void) {
+    init(file: AVAudioFile?, errorSink: @escaping (Error) -> Void, levelSink: @escaping (Float) -> Void) {
         self.file = file
         self.errorSink = errorSink
         self.levelSink = levelSink
@@ -431,7 +453,7 @@ final class SystemAudioDelegate: NSObject, SCStreamDelegate, SCStreamOutput {
         guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sampleBuffer, at: 0, frameCount: Int32(frames),
                                                            into: buf.mutableAudioBufferList) == noErr else { return }
 
-        do { try file.write(from: buf) } catch { errorSink(error) }
+        do { try file?.write(from: buf) } catch { errorSink(error) }
         levelSink(Self.rms(of: buf))
     }
 
