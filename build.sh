@@ -36,12 +36,14 @@ CORE_SRC=(
   Sources/Core/VoiceProfiles.swift
   Sources/Core/VoiceProfileStore.swift
   Sources/Core/LLM.swift
+  Sources/Core/CloudSummaryModelCatalog.swift
   Sources/Core/CloudTranscriber.swift
 )
 APP_SRC=(
   Sources/App/TranscriberApp.swift
   Sources/App/AppStorage.swift
   Sources/App/ContentView.swift
+  Sources/App/AboutView.swift
   Sources/App/MeetingDetailView.swift
   Sources/App/SpeakerReviewView.swift
   Sources/App/SettingsView.swift
@@ -144,8 +146,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>      <string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
-    <key>CFBundleShortVersionString</key> <string>0.3.0</string>
-    <key>CFBundleVersion</key>         <string>3</string>
+    <key>CFBundleShortVersionString</key> <string>0.4.0</string>
+    <key>CFBundleVersion</key>         <string>4</string>
     <key>LSMinimumSystemVersion</key>  <string>${MIN_MACOS}</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>NSPrincipalClass</key>        <string>NSApplication</string>

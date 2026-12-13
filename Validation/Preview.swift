@@ -25,10 +25,19 @@ private struct StartupSetupPreview: View {
 
     var body: some View {
         if step == .complete {
-            ContentView(vm: vm)
+            MeetingWindowPreview(vm: vm)
         } else {
             StartupSetupView(vm: vm, step: $step)
         }
+    }
+}
+
+private struct MeetingWindowPreview: View {
+    let vm: TranscriberViewModel
+    @State private var showRecordingSetup = false
+
+    var body: some View {
+        ContentView(vm: vm, showSetup: $showRecordingSetup)
     }
 }
 
@@ -98,36 +107,45 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         let model = makeModel()
         self.model = model
         let settings = CommandLine.arguments.contains("--settings")
+        let about = CommandLine.arguments.contains("--about")
+        let compact = CommandLine.arguments.contains("--compact")
         let content: AnyView
-        if settings {
+        if about {
+            content = AnyView(AboutView())
+        } else if settings {
             content = AnyView(SettingsView(vm: model))
         } else if CommandLine.arguments.contains("--empty") || CommandLine.arguments.contains("--setup") {
             content = AnyView(StartupSetupPreview(vm: model))
         } else {
-            content = AnyView(ContentView(vm: model))
+            content = AnyView(MeetingWindowPreview(vm: model))
         }
         let audioResult = CommandLine.arguments.contains("--audio-result")
             ? AudioTest.Reading(heard: [.mic])
             : nil
         let root = VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "eye")
-                Text("UI preview · sample meetings").bold()
-                Text("Nothing is saved. Recording, downloads, and account changes are disabled.")
+            if !about {
+                HStack {
+                    Image(systemName: "eye")
+                    Text("UI preview · sample meetings").bold()
+                    Text("Nothing is saved. Recording, downloads, and account changes are disabled.")
+                }
+                .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.15))
             }
-            .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.15))
             content
         }
         .environment(\.localModelDownloadsEnabled, false)
         .environment(\.externalActionsEnabled, false)
         .environmentObject(AudioTest(reading: audioResult))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: settings ? 760 : 1000, height: settings ? 900 : 700),
+        let size = about ? NSSize(width: 466, height: 285)
+            : settings ? NSSize(width: 760, height: 900)
+            : NSSize(width: compact ? 800 : 1000, height: 700)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Transcriber — UI Preview"
+        window.title = about ? "About Transcriber" : "Transcriber — UI Preview"
         window.contentView = NSHostingView(rootView: root)
-        window.contentMinSize = NSSize(width: settings ? 520 : 800, height: 500)
+        window.contentMinSize = about ? size : NSSize(width: settings ? 520 : 800, height: 500)
         self.window = window
         window.center(); window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

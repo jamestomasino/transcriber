@@ -13,6 +13,7 @@ import TranscriberCore
 struct ContentView: View {
     @ObservedObject var vm: TranscriberViewModel
     @EnvironmentObject private var audioTest: AudioTest
+    @Binding var showSetup: Bool
 
     /// Local UI state (the meeting name to start with). This `@State` use is
     /// exactly the macro that the build's SDK-fallback exists for, so it is
@@ -21,26 +22,35 @@ struct ContentView: View {
     /// The meeting currently selected in the list, shown in the detail pane.
     @State private var selection: Meeting.ID?
     @State private var query = ""
-    @State private var showSetup = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            LocalModelDownloadBanner()
-            Divider()
-            if vm.isRecording { meter; Divider() }
-            if vm.hasCaptureProblem || vm.processingError != nil { statusCard; Divider() }
-            HSplitView {
-                list.frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
+        HSplitView {
+            VStack(spacing: 0) {
+                sidebarHeader
+                Divider()
+                list
+            }
+            .frame(minWidth: 220, idealWidth: 280, maxWidth: 340, maxHeight: .infinity)
+
+            VStack(spacing: 0) {
+                recordingControls
+                    .frame(height: headerHeight)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 12)
+                Divider()
+                LocalModelDownloadBanner()
+                if vm.isRecording { meter; Divider() }
+                if vm.hasCaptureProblem || vm.processingError != nil { statusCard; Divider() }
                 Group {
-                    if let id = selection, let m = vm.meetings.first(where: { $0.id == id }) {
-                        MeetingDetailView(vm: vm, meeting: m)
+                    if let id = selection, let meeting = vm.meetings.first(where: { $0.id == id }) {
+                        MeetingDetailView(vm: vm, meeting: meeting)
                     } else {
                         detailPlaceholder
                     }
                 }
-                .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 800, minHeight: 440)
         .overlay(alignment: .bottom) {
@@ -104,16 +114,36 @@ struct ContentView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
+    private let headerHeight: CGFloat = 44
+
+    private var sidebarHeader: some View {
+        HStack(spacing: 8) {
             AppIconView()
                 .frame(width: 28, height: 28)
                 .accessibilityHidden(true)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-            Spacer()
-            Button { showSetup = true } label: { Image(systemName: "questionmark.circle") }
-                .help("Setup and permissions")
-                .accessibilityLabel("Recording setup")
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("Search meetings", text: $query)
+                    .textFieldStyle(.roundedBorder)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: headerHeight)
+    }
+
+    private var recordingControls: some View {
+        HStack(spacing: 8) {
+            SettingsLink {
+                Image(systemName: "gearshape")
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.borderless)
+            .help("Open Settings")
+            .accessibilityLabel("Settings")
+
             if vm.isRecording || vm.isStopping {
                 HStack(spacing: 8) {
                     Image(systemName: "circle.fill")
@@ -134,7 +164,7 @@ struct ContentView: View {
                 .disabled(vm.isStarting || vm.isStopping)
             } else {
                 TextField("Meeting name (optional)", text: $newTitle)
-                    .frame(maxWidth: 220)
+                    .frame(minWidth: 145, idealWidth: 180, maxWidth: 200)
                     .textFieldStyle(.roundedBorder)
                 Button {
                     vm.start(title: newTitle.isEmpty ? nil : newTitle)
@@ -146,7 +176,6 @@ struct ContentView: View {
                 .disabled(vm.settings.requestedSources.isEmpty || vm.isStarting || vm.isStopping || audioTest.isRunning)
             }
         }
-        .padding(12)
     }
 
     // MARK: - Live meter
@@ -205,12 +234,6 @@ struct ContentView: View {
 
     private var list: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search meetings", text: $query).textFieldStyle(.roundedBorder)
-            }
-            .padding(10)
-            Divider()
             if vm.meetings.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "mic.slash")
@@ -317,7 +340,7 @@ struct LevelBar: View {
 /// The app's own icon, loaded from the bundle so it always matches the
 /// Dock / Finder icon the user sees. Falls back to an SF Symbol if the
 /// icon can't be resolved (e.g. running from a bare binary in tests).
-private struct AppIconView: View {
+struct AppIconView: View {
     var body: some View {
         if let image = NSApp.applicationIconImage {
             Image(nsImage: image)

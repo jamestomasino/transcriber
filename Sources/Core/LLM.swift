@@ -48,11 +48,14 @@ public struct OpenAISummarizer: Summarizer {
             title: title,
             transcript: fittedTranscript
         )
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": [["role": "user", "content": prompt]],
-            "temperature": 0.3,
         ]
+        // Preserve the sampling setting for GPT-4. Newer models can reject
+        // custom temperatures, so use their provider defaults.
+        let baseModel = model.hasPrefix("ft:") ? String(model.dropFirst(3)) : model
+        if baseModel.hasPrefix("gpt-4") { body["temperature"] = 0.3 }
         let data = try JSONSerialization.data(withJSONObject: body)
         let resp = try await http.send(HTTPRequest(
             url: baseURL.appendingPathComponent("chat/completions"),

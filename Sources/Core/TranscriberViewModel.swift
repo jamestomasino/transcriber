@@ -626,13 +626,22 @@ public final class TranscriberViewModel: ObservableObject {
         let recognizedVoices = settings.recognizeVoicesAcrossMeetings
         let keptExcerpts = settings.keepSpeakerReviewExcerpts
         if previousBackend == .localModel { settings.lastLocalSummaryModel = previousModel }
+        if CloudSummaryProvider(backend: previousBackend) != nil, !previousModel.isEmpty {
+            settings.lastCloudSummaryModels[previousBackend.rawValue] = previousModel
+        }
         mutate(&settings)
         if previousTranscription != settings.transcriptionBackend && settings.transcriptionBackend == .whisper,
            !WhisperCatalog.selectable.contains(where: { $0.id == settings.whisperModel }) {
             settings.whisperModel = WhisperCatalog.defaultID
         }
         if previousBackend != settings.summaryBackend && previousModel == settings.summaryModel {
-            settings.summaryModel = settings.summaryBackend == .localModel ? settings.lastLocalSummaryModel : AppSettings.defaultSummaryModel(for: settings.summaryBackend)
+            let backend = settings.summaryBackend
+            settings.summaryModel = backend == .localModel
+                ? settings.lastLocalSummaryModel
+                : settings.lastCloudSummaryModels[backend.rawValue] ?? AppSettings.defaultSummaryModel(for: backend)
+        }
+        if CloudSummaryProvider(backend: settings.summaryBackend) != nil, !settings.summaryModel.isEmpty {
+            settings.lastCloudSummaryModels[settings.summaryBackend.rawValue] = settings.summaryModel
         }
         if settings.summaryBackend == .localModel { settings.lastLocalSummaryModel = settings.summaryModel }
         if !settings.showToasts { toastTask?.cancel(); toastMessage = nil }

@@ -181,16 +181,11 @@ struct SettingsView: View {
                     }
                     Text("Requires at least 8 GB of memory. Allow extra time for longer meetings and when other apps are busy.")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Transcripts are sent to \(vm.settings.summaryBackend == .openai ? "OpenAI" : "Anthropic") to create summaries.")
+                } else if let provider = CloudSummaryProvider(backend: vm.settings.summaryBackend) {
+                    Text("Transcripts are sent to \(provider.name) to create summaries.")
                         .font(.caption).foregroundStyle(.secondary)
-                    TextField("Model name", text: binding(\.summaryModel))
-                }
-                if vm.settings.summaryBackend == .openai {
-                    APIKeyRow(title: "OpenAI API key", keyID: "openai_api_key")
-                }
-                if vm.settings.summaryBackend == .anthropic {
-                    APIKeyRow(title: "Anthropic API key", keyID: "anthropic_api_key")
+                    CloudSummarySettings(provider: provider, modelID: binding(\.summaryModel))
+                        .id(provider.name)
                 }
             }
 
@@ -283,6 +278,115 @@ private struct StorageDirectoryRow: View {
     }
 }
 
+private struct CloudSummarySettings: View {
+    @Environment(\.externalActionsEnabled) private var enabled
+    let provider: CloudSummaryProvider
+    @Binding var modelID: String
+
+    @State private var refreshID = 0
+    @State private var models: [CloudSummaryModel]?
+    @State private var hasKey = false
+    @State private var isRefreshing = false
+    @State private var errorMessage: String?
+
+    private var keyID: String { provider == .openAI ? "openai_api_key" : "anthropic_api_key" }
+
+    var body: some View {
+        APIKeyRow(title: "\(provider.name) API key", keyID: keyID) {
+            models = nil
+            errorMessage = nil
+            refreshID += 1
+        }
+
+        Picker("Model", selection: $modelID) {
+            let choices = models ?? []
+            if !choices.contains(where: { $0.id == modelID }) {
+                Text(modelID.isEmpty ? "Choose a model" : modelID).tag(modelID)
+            }
+            ForEach(choices) { model in
+                Text(optionTitle(model)).tag(model.id)
+            }
+        }
+
+        HStack(spacing: 10) {
+            Button {
+                refreshID += 1
+            } label: {
+                Label("Refresh models", systemImage: "arrow.clockwise")
+            }
+            .disabled(!enabled || !hasKey || isRefreshing)
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Loading models")
+            }
+        }
+
+        if let message {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(errorMessage == nil ? Color.secondary : Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        DisclosureGroup("Enter model ID manually") {
+            TextField("Model ID", text: $modelID)
+        }
+        .task(id: refreshID) { await refreshModels() }
+    }
+
+    private func optionTitle(_ model: CloudSummaryModel) -> String {
+        let title = model.displayName == model.id ? model.id : "\(model.displayName) (\(model.id))"
+        return model.retiring ? "\(title) · Retiring" : title
+    }
+
+    private var message: String? {
+        if let errorMessage { return errorMessage }
+        if enabled && !hasKey { return "Save an API key to load models." }
+        if isRefreshing { return nil }
+        if let model = models?.first(where: { $0.id == modelID }), model.retiring {
+            if let date = model.retirementDate {
+                return "This model is scheduled to retire on \(date.prefix(10))."
+            }
+            return "This model is being retired. Choose another model when ready."
+        }
+        if models?.isEmpty == true { return "No summary models were listed for this key." }
+        if let models, !modelID.isEmpty, !models.contains(where: { $0.id == modelID }) {
+            return "The saved model ID is outside the available list."
+        }
+        return nil
+    }
+
+    @MainActor
+    private func refreshModels() async {
+        guard enabled, !Task.isCancelled else { return }
+        let requestID = refreshID
+        let apiKey = Keychain.get(keyID)
+        hasKey = apiKey?.isEmpty == false
+        errorMessage = nil
+        isRefreshing = hasKey
+        guard let apiKey, hasKey else {
+            models = nil
+            return
+        }
+
+        let catalog = CloudSummaryModelCatalog(http: URLSessionHTTPClient(requestTimeout: 15))
+        do {
+            let available = try await catalog.list(provider: provider, apiKey: apiKey)
+            guard !Task.isCancelled, refreshID == requestID else { return }
+            models = available
+        } catch {
+            guard !Task.isCancelled, refreshID == requestID else { return }
+            switch error as? HTTPError {
+            case .badStatus(401): errorMessage = "Check your \(provider.name) API key and refresh."
+            case .badStatus(403): errorMessage = "This API key cannot list models. You can enter a model ID manually."
+            default: errorMessage = "Couldn’t refresh \(provider.name) models. Try again."
+            }
+        }
+        isRefreshing = false
+    }
+}
+
 // MARK: - API key row
 //
 // A SecureField + Save/Clear that routes through the Keychain. The key is
@@ -292,6 +396,7 @@ private struct APIKeyRow: View {
     @Environment(\.externalActionsEnabled) private var enabled
     let title: String
     let keyID: String
+    var onKeyChanged: () -> Void = {}
 
     @State private var value: String = ""
     @State private var hasStored: Bool = false
@@ -342,6 +447,7 @@ private struct APIKeyRow: View {
             value = ""
             justSaved = true
             failed = false
+            onKeyChanged()
         } catch {
             failed = true
             justSaved = false
@@ -356,6 +462,7 @@ private struct APIKeyRow: View {
             value = ""
             justSaved = false
             failed = false
+            onKeyChanged()
         } catch { failed = true }
     }
 }

@@ -283,11 +283,17 @@ struct AppChecks {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeRuntime.path)
         let ownedServer = try LocalSummaryServer(executable: fakeRuntime, model: root.appendingPathComponent("unused-model"))
         let pidFile = ownedServer.directory.appendingPathComponent("fixture-pid")
+        var fixturePID: Int32?
         for _ in 0..<200 {
-            if FileManager.default.fileExists(atPath: pidFile.path) { break }
+            if let value = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(value), pid > 0 {
+                fixturePID = pid
+                break
+            }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        let childPID = Int32(try String(contentsOf: pidFile, encoding: .utf8))!
+        guard let childPID = fixturePID else {
+            throw LocalInferenceError("The summary server fixture did not report its PID.")
+        }
         let stopStarted = Date()
         try await ownedServer.shutdown()
         precondition(Date().timeIntervalSince(stopStarted) < 2 && Darwin.kill(childPID, 0) != 0)

@@ -12,6 +12,7 @@ struct TranscriberApp: App {
     /// the user's settings).
     @StateObject private var vm: TranscriberViewModel
     @StateObject private var audioTest = AudioTest()
+    @State private var showRecordingSetup = false
     @SwiftUI.AppStorage(StartupSetupStep.key) private var setupStep = StartupSetupStep.configuration
     @Environment(\.openWindow) private var openWindow
     private let settingsStore: SettingsStore
@@ -125,7 +126,7 @@ struct TranscriberApp: App {
         Window("Transcriber", id: "main") {
             Group {
                 if setupStep == .complete {
-                    ContentView(vm: vm)
+                    ContentView(vm: vm, showSetup: $showRecordingSetup)
                 } else {
                     StartupSetupView(vm: vm, step: $setupStep, saveSettings: settingsStore.save)
                 }
@@ -140,11 +141,27 @@ struct TranscriberApp: App {
         .windowResizability(.contentMinSize)
         .windowStyle(.automatic)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Transcriber") { openWindow(id: "about") }
+            }
+            CommandGroup(after: .appSettings) {
+                if setupStep == .complete {
+                    Button("Setup and Permissions…") {
+                        showRecordingSetup = true
+                        showMainWindow()
+                    }
+                }
+            }
             CommandGroup(replacing: .appTermination) {
                 Button("Quit Transcriber") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
             }
         }
+
+        Window("About Transcriber", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             if setupStep == .complete {

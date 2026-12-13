@@ -83,6 +83,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var summaryBackend: SummaryBackend
     public var summaryModel: String
     public var lastLocalSummaryModel: String
+    var lastCloudSummaryModels: [String: String] = [:]
     public var promptOverride: String?
 
     // General
@@ -149,7 +150,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case captureMic, captureSystem, inputDeviceID, inputDeviceName
         case storageDirectory, keepTranscriptAfterSummary, keepAudioAfterSummary
         case transcriptionBackend, whisperModel, language, transcriptionVocabulary
-        case summaryBackend, summaryModel, lastLocalSummaryModel, promptOverride
+        case summaryBackend, summaryModel, lastLocalSummaryModel, lastCloudSummaryModels, promptOverride
         case showToasts, notifyOnSummary
         case recognizeVoicesAcrossMeetings, keepSpeakerReviewExcerpts
     }
@@ -174,6 +175,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         summaryModel = try d.decodeIfPresent(String.self, forKey: .summaryModel) ?? Self.defaultSummaryModel(for: summaryBackend)
         lastLocalSummaryModel = try d.decodeIfPresent(String.self, forKey: .lastLocalSummaryModel)
             ?? (summaryBackend == .localModel ? summaryModel : SummaryModelCatalog.defaultID)
+        lastCloudSummaryModels = try d.decodeIfPresent([String: String].self, forKey: .lastCloudSummaryModels) ?? [:]
         promptOverride = try d.decodeIfPresent(String.self, forKey: .promptOverride)
         recognizeVoicesAcrossMeetings = try d.decodeIfPresent(Bool.self, forKey: .recognizeVoicesAcrossMeetings) ?? false
         keepSpeakerReviewExcerpts = try d.decodeIfPresent(Bool.self, forKey: .keepSpeakerReviewExcerpts) ?? false

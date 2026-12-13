@@ -3083,6 +3083,68 @@ do {
     }
 } catch { check(false, "voice retention fixture: \(error)") }
 
+section("cloud summary model discovery and saved choices")
+do {
+    let openAI = FakeHTTP(status: 200, body: Data(#"{"data":[{"id":"gpt-4o-mini","created":100,"shutdown_date":"2027-01-14"},{"id":"gpt-6-luna","created":200},{"id":"gpt-realtime-2","created":300},{"id":"text-embedding-3-large","created":300},{"id":"ft:gpt-4.1-mini:team:custom:abc","created":190},{"id":"gpt-6-luna","created":199}]}"#.utf8))
+    let catalog = CloudSummaryModelCatalog(http: openAI)
+    let available = try await catalog.list(provider: .openAI, apiKey: "fixture-key")
+    check(available.map(\.id) == ["gpt-6-luna", "ft:gpt-4.1-mini:team:custom:abc", "gpt-4o-mini"],
+          "OpenAI lists active text models and custom models before retiring selections")
+    check(available.last?.retirementDate == "2027-01-14" && available.last?.retiring == true,
+          "OpenAI retirement details travel with the model")
+    check(openAI.lastRequest?.url.path == "/v1/models" && openAI.lastRequest?.method == "GET" &&
+          openAI.lastRequest?.headers["Authorization"] == "Bearer fixture-key" && openAI.lastRequest?.body == nil,
+          "OpenAI discovery sends an authenticated GET with no meeting data")
+
+    actor ClaudeCatalogFixture: HTTPClient {
+        var requests: [HTTPRequest] = []
+        func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+            requests.append(request)
+            let text = requests.count == 1
+                ? #"{"data":[{"id":"claude-new","display_name":"Claude New"},{"id":"claude-old","lifecycle":"deprecated","retires_at":"2027-02-01T00:00:00Z"}],"has_more":true,"last_id":"next + marker"}"#
+                : #"{"data":[{"id":"claude-fast","display_name":"Claude Fast"},{"id":"claude-gone","lifecycle":"retired"}],"has_more":false}"#
+            return HTTPResponse(statusCode: 200, body: Data(text.utf8))
+        }
+    }
+    let claudeClient = ClaudeCatalogFixture()
+    let claude = try await CloudSummaryModelCatalog(http: claudeClient).list(provider: .anthropic, apiKey: "fixture-key")
+    let requests = await claudeClient.requests
+    let cursor = requests.last.flatMap { URLComponents(url: $0.url, resolvingAgainstBaseURL: false) }?
+        .queryItems?.first(where: { $0.name == "after_id" })?.value
+    check(requests.count == 2 && cursor == "next + marker", "Anthropic follows the catalog cursor across pages")
+    check(requests.allSatisfy { $0.url.host == "api.anthropic.com" && $0.method == "GET" &&
+        $0.headers["x-api-key"] == "fixture-key" && $0.body == nil },
+          "Anthropic keeps catalog requests on the provider host and sends no meeting data")
+    check(claude.map(\.id) == ["claude-new", "claude-fast", "claude-old"] && claude.first?.displayName == "Claude New",
+          "Anthropic shows model names, omits retired models, and keeps deprecated models at the end")
+    let restricted = CloudSummaryModelCatalog(http: FakeHTTP(status: 403, body: Data()))
+    do {
+        _ = try await restricted.list(provider: .openAI, apiKey: "fixture-key")
+        check(false, "restricted model discovery must report the provider status")
+    } catch HTTPError.badStatus(403) {
+        check(true, "restricted model discovery preserves the provider status for the settings message")
+    }
+    let modernHTTP = FakeHTTP(status: 200, body: Data(#"{"choices":[{"message":{"content":"Summary"}}]}"#.utf8))
+    _ = try await OpenAISummarizer(model: "gpt-6-luna", apiKey: { "fixture-key" }, http: modernHTTP)
+        .summarize(segments: [], title: "Fixture")
+    let modernBody = try JSONSerialization.jsonObject(with: modernHTTP.lastRequest!.body!) as? [String: Any]
+    check(modernBody?["temperature"] == nil, "modern OpenAI models receive provider-default sampling")
+
+    let settingsStore = SettingsStore.inMemory(initial: AppSettings(summaryBackend: .openai, summaryModel: "chosen-openai"))
+    let vm = TranscriberViewModel(capture: RecordingAudioCapture(directory: suiteRecordings), settings: settingsStore.load(),
+                                  settingsStore: settingsStore)
+    vm.updateSettings { $0.summaryBackend = .anthropic }
+    vm.updateSettings { $0.summaryModel = "chosen-claude" }
+    vm.updateSettings { $0.summaryBackend = .openai }
+    check(vm.settings.summaryModel == "chosen-openai", "switching providers restores the chosen OpenAI model")
+    let roundTrip = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settingsStore.load()))
+    let reopened = TranscriberViewModel(capture: RecordingAudioCapture(directory: suiteRecordings), settings: roundTrip)
+    reopened.updateSettings { $0.summaryBackend = .anthropic }
+    check(reopened.settings.summaryModel == "chosen-claude", "the saved Anthropic model survives serialization and a provider switch")
+} catch {
+    check(false, "cloud model catalog: \(error)")
+}
+
 // MARK: - Report
 print("\n\(passed) passed, \(failed) failed")
 if failed > 0 {
