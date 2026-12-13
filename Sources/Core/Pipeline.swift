@@ -43,6 +43,7 @@ public struct ProcessedResult: Equatable, Sendable {
     public var segments: [TranscriptSegment]
     public var summary: MeetingSummary
     public var speakerAttribution: SpeakerAttribution
+    public var voiceEvidence: [VoiceEvidence] = []
 
     public init(segments: [TranscriptSegment], summary: MeetingSummary, speakerAttribution: SpeakerAttribution = .unverified) {
         self.segments = segments
@@ -103,6 +104,11 @@ public protocol AudioDiarizer: Diarizer {
                  report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> [TranscriptSegment]
 }
 
+public protocol VoiceEvidenceDiarizer: AudioDiarizer {
+    func analyzeVoices(_ segments: [TranscriptSegment], audio: CapturedAudio,
+                       report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> VoiceAnalysis
+}
+
 public protocol SpeakerReprocessing: MeetingProcessor {
     func reprocessSpeakers(meeting: Meeting, audio: CapturedAudio,
                           report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> ProcessedResult
@@ -145,6 +151,7 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
     public let speakerAttribution: SpeakerAttribution
     public let audioPreparer: (any PipelineAudioPreparing)?
     public let stageAdmission: @Sendable () async throws -> Void
+    public let identifySpeakers: Bool
 
     public init(
         transcriber: any Transcriber,
@@ -153,6 +160,7 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
         language: String = "",
         speakerAttribution: SpeakerAttribution = .unverified,
         audioPreparer: (any PipelineAudioPreparing)? = nil,
+        identifySpeakers: Bool = false,
         stageAdmission: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.transcriber = transcriber
@@ -161,6 +169,7 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
         self.language = language
         self.speakerAttribution = speakerAttribution
         self.audioPreparer = audioPreparer
+        self.identifySpeakers = identifySpeakers
         self.stageAdmission = stageAdmission
     }
 
@@ -180,6 +189,7 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
     ) async throws -> ProcessedResult {
         let segments: [TranscriptSegment]
         var diarizationSucceeded = false
+        var voiceEvidence: [VoiceEvidence] = []
         if !meeting.transcript.isEmpty {
             // Retained transcripts are already diarized. Retry only the failed
             // summary stage rather than repeat a lengthy transcription.
@@ -209,12 +219,17 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
                 try await stageAdmission()
                 report(ProcessingProgress(stage: .diarizing, fraction: 0))
                 do {
-                    segments = try await ProcessingMeasurements.measure("speaker.analysis") {
-                        if let acoustic = diarizer as? any AudioDiarizer {
-                            return try await acoustic.diarize(raw, audio: prepared.audio, report: report)
+                    let analysis = try await ProcessingMeasurements.measure("speaker.analysis") {
+                        if identifySpeakers, let voices = diarizer as? any VoiceEvidenceDiarizer {
+                            return try await voices.analyzeVoices(raw, audio: prepared.audio, report: report)
                         }
-                        return try await diarizer.diarize(raw)
+                        if let acoustic = diarizer as? any AudioDiarizer {
+                            return VoiceAnalysis(segments: try await acoustic.diarize(raw, audio: prepared.audio, report: report))
+                        }
+                        return VoiceAnalysis(segments: try await diarizer.diarize(raw))
                     }
+                    segments = analysis.segments
+                    voiceEvidence = analysis.evidence
                     diarizationSucceeded = true
                 } catch {
                     // Speaker attribution is an enhancement, not a requirement.
@@ -230,11 +245,13 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
             } catch { try? prepared.cleanup(); throw error }
         }
         try Task.checkCancellation()
-        let cleaned = TranscriptCleanup.deduplicated(segments)
+        let deduplicated = TranscriptCleanup.deduplicated(segments)
+        let canReference = identifySpeakers && (diarizationSucceeded || !meeting.transcript.isEmpty)
+        let cleaned = canReference ? Summary.identifySpeakers(in: deduplicated) : deduplicated
         try await checkpoint(cleaned)
         try await stageAdmission()
         report(ProcessingProgress(stage: .summarizing, fraction: 0))
-        let summary = try await ProcessingMeasurements.measure("summary.total") {
+        var summary = try await ProcessingMeasurements.measure("summary.total") {
             let paragraphs = TranscriptCleanup.paragraphs(cleaned)
             if let contextual = summarizer as? any MeetingSummarizer {
                 return try await contextual.summarize(segments: paragraphs, title: meeting.title, meeting: meeting)
@@ -246,6 +263,7 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
               summary.overall != "(no summary produced)" else {
             throw LLMError("The model returned no summary. Audio was kept so you can retry.")
         }
+        if canReference { summary.saveSpeakerReferences(from: cleaned) }
         try Summary.validateDetail(summary, segments: cleaned)
         report(ProcessingProgress(stage: .summarizing, fraction: 1))
         // When diarization failed on a fresh meeting, the result's speaker
@@ -255,8 +273,9 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
         let attribution = meeting.transcript.isEmpty
             ? (diarizationSucceeded ? speakerAttribution : .unverified)
             : meeting.speakerAttribution
-        return ProcessedResult(segments: cleaned, summary: summary,
-                               speakerAttribution: attribution)
+        var result = ProcessedResult(segments: cleaned, summary: summary, speakerAttribution: attribution)
+        result.voiceEvidence = voiceEvidence
+        return result
     }
 
     public func reprocessSpeakers(meeting: Meeting, audio: CapturedAudio,
@@ -267,7 +286,19 @@ public struct PipelineProcessor: TranscriptCheckpointingProcessor, SpeakerReproc
         try await stageAdmission()
         let prepared = try await audioPreparer?.prepare(audio) ?? PreparedMeetingAudio(audio: audio)
         do {
-            let segments = try await acoustic.diarize(meeting.transcript, audio: prepared.audio, report: report)
+            var segments = try await acoustic.diarize(meeting.transcript, audio: prepared.audio, report: report)
+            if let references = summary.speakerReferences, segments.count == meeting.transcript.count {
+                // These segments retain the original text and timings. Preserve the
+                // reviewed speaker links for the saved summary's revision.
+                for index in segments.indices {
+                    if let id = meeting.transcript[index].speakerReferenceID, let label = references.labels[id] {
+                        segments[index].speakerReferenceID = id
+                        segments[index].speaker = label
+                    } else {
+                        segments[index].speakerReferenceID = nil
+                    }
+                }
+            }
             try prepared.cleanup()
             return ProcessedResult(segments: segments, summary: summary, speakerAttribution: speakerAttribution)
         } catch { try? prepared.cleanup(); throw error }
@@ -358,7 +389,8 @@ public struct ChunkingSummarizer: Summarizer {
         sections.reserveCapacity(chunks.count)
         for chunk in chunks {
             try Task.checkCancellation()
-            sections.append(try await inner.summarize(segments: chunk, title: title))
+            let section = try await inner.summarize(segments: chunk, title: title)
+            sections.append(Summary.validatedSpeakerMarkers(section, transcript: Summary.transcriptText(chunk)))
         }
         guard sections.count > 1 else {
             return sections.first ?? MeetingSummary(overall: "")
@@ -372,8 +404,9 @@ public struct ChunkingSummarizer: Summarizer {
         // so a long meeting still succeeds.
         do {
             try Task.checkCancellation()
-            let reduced = try await inner.summarize(segments: [Self.digest(sections)], title: title)
-            return Self.synthesize(reduced, sections: sections)
+            let digest = [Self.digest(sections)]
+            let reduced = try await inner.summarize(segments: digest, title: title)
+            return Self.synthesize(Summary.validatedSpeakerMarkers(reduced, transcript: Summary.transcriptText(digest)), sections: sections)
         } catch {
             return Self.merge(sections)
         }
@@ -438,7 +471,7 @@ public struct ChunkingSummarizer: Summarizer {
             // Bound even unusually large speaker labels, preserving the speech.
             var segment = segment
             segment.speaker = String(segment.speaker.prefix(80))
-            let overhead = segment.speaker.count + 3
+            let overhead = (segment.speakerReferenceID.map(SummarySpeakerReferences.marker)?.count ?? segment.speaker.count) + 3
             var remaining = segment.text[...]
             repeat {
                 let part = remaining.prefix(limit - overhead)

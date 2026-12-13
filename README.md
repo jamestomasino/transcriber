@@ -33,6 +33,12 @@ The summary is the only thing that sticks around. That's the point.
 - **Transcript cleanup.** Consecutive speech from one speaker reads as
   paragraphs. Replayed phrases at overlapping audio boundaries are removed
   before summarization, while ordinary spoken repetition is preserved.
+- **Optional voice profiles.** With Whisper or Apple Speech, Transcriber can
+  suggest recurring voices as it processes ordinary meetings. Review suggestions
+  under **Identify speakers** beside the summary. Linking or renaming a profile
+  updates supported speaker references in saved summaries and retained
+  transcripts. Voice embeddings stay on this Mac. Short identification excerpts
+  have a separate opt-in and expire after seven days.
 - **Local by default.** Fresh installs use Whisper Large v3 for transcription
   and a quantized Qwen 3.5 4B model for summaries. Download about 4.2 GB once,
   then process meetings offline without an account or API key. Saved backend

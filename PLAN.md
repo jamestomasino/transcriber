@@ -1233,3 +1233,145 @@ saved-choice publication and existing processing/retention behavior, with actual
 media and helper checks. Isolated rendered previews cover summary, waiting,
 recovery, setup and Settings. This UI review does not establish the separate
 long-meeting foreground/capture workload acceptance in section 30.
+
+## 32. Planned voice profiles and speaker attribution in summaries
+
+Transcriber can learn recurring voices during ordinary meeting processing when
+the user enables **Recognize voices across meetings**. Review happens beside the
+summary, after the call. A saved summary can reflect a later match or name edit
+even when normal retention has deleted the recording and transcript.
+
+### Review beside the summary
+
+- Put **Identify speakers · 2 to review** below the summary and above any retained
+  transcript. Keep it collapsed by default and show it only when there is a
+  useful match or candidate to review. Keep the summary available immediately.
+- Each row shows the meeting's speaker label, an existing profile suggestion
+  when the evidence supports one, and optional transcript excerpts. Offer
+  **Confirm match**, **Choose a profile**, and **Dismiss**. Search existing
+  profiles first in the chooser, then offer **Create profile** when eligible
+  voice evidence is available. A match with limited evidence stays a visible
+  suggestion and leaves the summary's local speaker label in place.
+- Show confirmed or confidently linked speakers in a compact speaker list.
+  An unnamed linked profile gets a stable label such as **Speaker Profile 014**.
+  Clicking a speaker opens **Change speaker for this meeting** and
+  **Rename profile** with the latter's scope visible, such as **Updates 4
+  saved meetings**. Refresh the affected summary immediately after saving.
+  Support undo for link changes and a reversible **Same person** action for
+  duplicates. Keep merged IDs resolvable and preserve enough original links
+  to undo the merge. Undo restores the previous speaker link and respects
+  any review data that has already been purged.
+- Use the existing Settings screen for consent, retention controls, and a way to
+  delete individual profiles even after their original meetings are gone. Keep
+  identification and routine renaming in the summary. When suggestions expire
+  or are dismissed, remove their review rows and keep the summary readable
+  with its meeting-local speaker labels.
+
+### Learn conservatively from clean speech
+
+- Reuse the pinned TitaNet Small weights. The shipped diarization helper returns
+  turns and labels, so first verify that the pinned sherpa-onnx runtime can
+  extract embeddings with a small, bounded integration. Verify what the runtime
+  exposes about speech activity and overlap. Establish quality gates before
+  enabling profile writes. Proof that the embedding API works is separate from
+  proof that a clip is suitable for enrollment.
+- Select clear, continuous, single-speaker speech from the audio while it is
+  available. Start the experiment at five seconds of actual speech. Reject
+  clips with overlap, clipping, substantial noise or music, or suspected
+  unrelated playback. Validate the cutoff against real meeting audio. A dirty
+  clip can suggest a match. Confirming that suggestion changes the meeting
+  link and its embedding is discarded.
+- Keep **automatic link**, **suggestion**, and **unmatched** as distinct
+  outcomes. Calibrate auto-linking on the strength of the best match and its
+  separation from the next best candidate. Require consistent evidence from
+  multiple clean turns and surface conflicting speaker assignments for review.
+  Treat the existing within-meeting clustering threshold as a separate setting
+  from cross-meeting matching.
+- Let clean evidence from separate meetings establish an unnamed profile when
+  it consistently matches and has no plausible existing profile. Keep close
+  matches pending so reviewers can link them before another profile is created.
+  Bound the clean embeddings per profile. Add to an existing profile only with
+  confirmed, eligible examples. Repeated processing of the same meeting must
+  count as the same evidence. Tag embeddings with their model revision and
+  compare only compatible revisions.
+
+### Preserve speaker attribution in summary text
+
+- Create stable speaker IDs within each meeting and store its links to voice
+  profiles separately. Carry those speaker IDs through transcript cleanup,
+  section summaries, the final reduction, and the structural fallback. Scope
+  ID stability to the saved summary and transcript revision. On reprocessing,
+  carry a reviewed link forward only when the corresponding speaker can be
+  reconciled reliably.
+- For each summary field, persist text and typed speaker references. The model
+  can emit references to the meeting's allowed speaker IDs, which the app must
+  parse and validate before saving. Carry attribution evidence through the
+  section and reduction passes. Keep an attributed speaker distinct from a
+  person merely mentioned in discussion or assigned work by someone else.
+  Leave an attribution generic when the evidence is weak or validation fails.
+  Keep literal names from the meeting as text where they are genuinely mentions.
+  Version summary prompts, schemas, and section-cache keys together.
+- Use one renderer for the detail view, clipboard, exports, and managed Markdown
+  and retained transcript text. Keep the structured JSON and speaker links
+  authoritative. Update app-managed text files after a link, rename, or merge
+  and repair stale files on retry or relaunch. Copies and exports already
+  sent out are snapshots.
+- A saved action can read **Speaker Profile 014 will send the revised budget
+  Friday** until the user identifies Alex Rivera. It then reads **Alex Rivera
+  will send the revised budget Friday** from the same saved action. Changing
+  a link updates one meeting. Renaming the profile updates every saved
+  reference to it. Read legacy summaries as saved and fall back to a stable
+  meeting-local label if a profile is missing or deleted.
+
+### Retention and recovery
+
+- Ask separately before saving short identification excerpts. Explain that this
+  keeps a few transcript lines temporarily even when the full transcript is
+  deleted. Treat excerpts as review context, never as identity evidence for
+  automatic matching. Use at most three short excerpts per pending speaker as
+  an initial limit, with a seven-day expiry. Start candidate-embedding expiry
+  at 30 days so recurring meetings can supply evidence. Treat these as product
+  defaults to validate. Show when excerpts expire. Purge temporary evidence
+  when its speaker is dismissed or identified, when it expires, or when its
+  source meeting is deleted. Deleting a meeting leaves reusable profiles
+  available for other meetings. Explain how to remove those separately.
+- Store completed profiles and their bounded embeddings on the Mac and keep
+  them out of provider requests. Turning off recognition stops new matching
+  and learning and clears pending review data. Provide an explicit action to
+  delete saved profiles and their embeddings. Deleting a profile also clears
+  its aliases and pending matches to it. Render the affected meetings with
+  their original local speaker labels. Account for managed backups,
+  interrupted cleanup, and derived text files when removing profile data.
+- Persist the structured summary and speaker links before normal audio and
+  transcript deletion. Keep optional learning and excerpt writes separately
+  recoverable so a profile-store failure can fall back to a readable summary
+  with local labels. Preserve automatic meeting-local diarization as the
+  default. Update the current meeting-local guidance in AGENTS.md and the
+  model and retention documentation when the opt-in feature ships.
+
+### Delivery and acceptance
+
+1. **Durable summary attribution.** Exercise a multi-section meeting with
+   attributed statements, explicit action owners, deadlines, and references
+   to people who never spoke. Use fixtures for the reduction fallback and
+   unknown or malformed speaker references. Apply normal retention, relaunch,
+   and change one meeting's link and then a profile name. Verify that the
+   onscreen summary, copied text, and regenerated managed files agree and
+   preserve the original claims, owners, and deadlines. Verify legacy summaries
+   still load.
+2. **Review and recovery with isolated data.** Run usability checks on the
+   inline review with excerpts enabled, disabled, and expired. Users should be
+   able to confirm a match, find an existing person, understand a global
+   rename versus a meeting correction, undo a duplicate merge, and delete a
+   profile without opening a separate gallery. Exercise retries, relaunch,
+   cancellation, opt-out during processing, missing profiles, and partial
+   writes during renames and deletes.
+3. **Passive matching quality.** Evaluate with consented, labeled recordings
+   across meetings, devices, and call conditions. Include one person on several
+   microphones, similar voices, overlapping speakers, short turns, echo,
+   unrelated speech, and music with vocals. Report false links, duplicate
+   profiles, missed matches, and the share left for review. Set a release gate
+   for false links before enabling automatic linking and unnamed profile
+   creation. Keep ambiguous evidence in review and verify that rejected
+   clips contribute zero persisted embeddings. Run the CLT build, media checks,
+   and representative long-meeting profiling before rollout.

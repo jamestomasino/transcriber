@@ -49,11 +49,14 @@ Guidance for agents (and humans) working in this repo.
   idle prompt caching, agent tools, web UI and prompt logging.
 - Save an opted-in transcript before summarization so summary retries can reuse
   it. Model downloads and caches are separate from retained meeting artifacts.
-- Local speaker identities must come from acoustic segmentation and embeddings,
-  never from pauses alone. Infer counts automatically; do not expose manual
-  count overrides or speaker-repair controls. Keep voice matching meeting-local
-  and preserve text, timing and summary on speaker-only updates. Unknown segments
-  do not add speakers.
+- Local speaker identities come from acoustic segmentation and embeddings.
+  Infer counts automatically. With cross-meeting recognition disabled, keep
+  matching meeting-local. The opt-in profile review links stable meeting speaker
+  IDs and resolves names in saved summaries while preserving their facts and
+  transcript timing. Keep uncertain matches unlinked until confirmed. Train
+  only on eligible clean examples. Keep embeddings on the Mac and respect the
+  separate opt-in and expiry for review excerpts. Unknown segments do not add
+  speakers.
 - Speaker-analysis WAVs are managed transients, including when source audio is
   retained. Remove them on every exit and sweep interrupted derived audio on
   startup without deleting original recordings.

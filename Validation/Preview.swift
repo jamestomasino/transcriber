@@ -62,8 +62,36 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--cloud") {
             settings.transcriptionBackend = .deepgram; settings.summaryBackend = .openai; settings.summaryModel = ""
         }
+        let voiceStore = VoiceProfileStore(url: nil)
+        if CommandLine.arguments.contains("--speaker-review"), var fixture = fixtures.first, var summary = fixture.summary {
+            settings.recognizeVoicesAcrossMeetings = true
+            settings.keepSpeakerReviewExcerpts = true
+            let segments = Summary.identifySpeakers(in: [
+                TranscriptSegment(speaker: "Speaker 1", text: "I’ll finish the release notes by Thursday."),
+                TranscriptSegment(speaker: "Speaker 2", text: "I’ll confirm the launch checklist on Friday.")
+            ])
+            summary.actionItems = ["[[voice:1]] will finish the release notes by Thursday.",
+                                   "[[voice:2]] will confirm the launch checklist on Friday."]
+            summary.saveSpeakerReferences(from: segments)
+            fixture.summary = summary
+            fixture.speakerAttribution = .voiceClustering
+            fixtures[0] = fixture
+            var profiles = VoiceProfileLibrary()
+            let first = VoiceEmbedding(model: "preview", values: [1] + Array(repeating: 0, count: 191))!
+            let second = VoiceEmbedding(model: "preview", values: [0, 1] + Array(repeating: 0, count: 190))!
+            profiles.review(meetingID: fixture.id, summary: summary, evidence: [
+                VoiceEvidence(speaker: "Speaker 1", clean: [first]),
+                VoiceEvidence(speaker: "Speaker 2", clean: [second])
+            ], segments: segments, storeExcerpts: true)
+            let key = MeetingSpeakerReference(meetingID: fixture.id, summaryRevision: summary.speakerReferences!.revision, speakerID: 1)
+            if profiles.createProfile(for: key), let profile = profiles.linkedProfile(for: key) {
+                profiles.rename(profile.id, to: "Alex Rivera")
+            }
+            voiceStore.save(profiles)
+        }
         return TranscriberViewModel(capture: PreviewCapture(), processor: QueuePreviewProcessor(),
-            settings: settings, settingsStore: .inMemory(), meetingStore: .inMemory(initial: fixtures), artifacts: NoArtifacts())
+            settings: settings, settingsStore: .inMemory(), meetingStore: .inMemory(initial: fixtures),
+            voiceProfileStore: voiceStore, artifacts: NoArtifacts())
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

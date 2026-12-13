@@ -70,6 +70,11 @@ public final class TranscriberViewModel: ObservableObject {
     /// keep working; the app always supplies one. When present, every engine
     /// mutation is persisted so the summary survives a relaunch.
     private let meetingStore: MeetingStore?
+    private let voiceProfileStore: VoiceProfileStore?
+    @Published public private(set) var voiceProfiles = VoiceProfileLibrary()
+    @Published public private(set) var voiceProfileError: String?
+    private var voiceConsentRevision = UUID()
+    private var voiceExpiration: Task<Void, Never>?
     private var session: AudioCaptureSession?
     /// The meeting id whose capture session is in flight (so a stray stop
     /// can't be misrouted to the wrong meeting).
@@ -85,6 +90,7 @@ public final class TranscriberViewModel: ObservableObject {
         settings: AppSettings = AppSettings(),
         settingsStore: SettingsStore? = nil,
         meetingStore: MeetingStore? = nil,
+        voiceProfileStore: VoiceProfileStore? = nil,
         startupError: String? = nil,
         processorFactory: ((AppSettings) -> any MeetingProcessor)? = nil,
         notifier: ((MeetingNotification) -> Void)? = nil,
@@ -101,6 +107,9 @@ public final class TranscriberViewModel: ObservableObject {
         self.settings = settings
         self.settingsStore = settingsStore
         self.meetingStore = meetingStore
+        self.voiceProfileStore = voiceProfileStore
+        self.voiceProfiles = voiceProfileStore?.load() ?? VoiceProfileLibrary()
+        if voiceProfileStore?.readFailed == true { self.voiceProfileError = "Voice profiles could not be opened." }
         self.processingError = startupError
         // Hydrate from disk if a store was supplied (reconciling mid-flight
         // meetings to .failed), then reflect the loaded state in the UI.
@@ -125,6 +134,19 @@ public final class TranscriberViewModel: ObservableObject {
         }
         self.meetings = engine.recent
         self.activeMeeting = engine.active
+        if voiceProfileStore != nil {
+            expireVoiceReviews()
+            if meetingStore?.lastError == nil, engine.stored.contains(where: { $0.summary?.speakerReferences != nil }) {
+                if !persist() { voiceProfileError = "Could not refresh the saved summary names." }
+            }
+            voiceExpiration = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                    guard self != nil else { break }
+                    self?.expireVoiceReviews()
+                }
+            }
+        }
     }
 
     /// Remove per-meeting recording directories that no longer correspond to a
@@ -315,6 +337,7 @@ public final class TranscriberViewModel: ObservableObject {
         meeting.processingRequest = request
         if !request.reuseTranscript { meeting.transcript = [] }
         let speakerOnly = request.speakerOnly
+        let voiceRevision = voiceConsentRevision
         processingIDs.insert(id)
         defer {
             processingIDs.remove(id)
@@ -331,8 +354,10 @@ public final class TranscriberViewModel: ObservableObject {
         do {
             // Resolve the saved queue intent. Ordinary backend failures clear
             // that intent so a fresh Retry can use corrected current settings.
+            var processingSettings = request.settings
+            processingSettings.recognizeVoicesAcrossMeetings = processingSettings.recognizeVoicesAcrossMeetings && settings.recognizeVoicesAcrossMeetings
             let active: any MeetingProcessor =
-                processorFactory?(request.settings) ?? processor
+                processorFactory?(processingSettings) ?? processor
             let report: @Sendable (ProcessingProgress) -> Void = { [weak self] p in
                 Task { @MainActor in
                     guard let self, self.processingIDs.contains(id) else { return }
@@ -395,6 +420,17 @@ public final class TranscriberViewModel: ObservableObject {
             guard persist() else {
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey:
                     "The summary could not be saved. Audio was kept; check your data folder and retry."])
+            }
+
+            if !speakerOnly, result.summary.speakerReferences != nil, voiceConsentRevision == voiceRevision,
+               settings.recognizeVoicesAcrossMeetings, request.settings.recognizeVoicesAcrossMeetings {
+                let keepExcerpts = request.settings.keepSpeakerReviewExcerpts && settings.keepSpeakerReviewExcerpts
+                updateVoiceProfiles(refreshCopies: false) {
+                    $0.review(meetingID: id, summary: result.summary, evidence: result.voiceEvidence,
+                              segments: result.segments, storeExcerpts: keepExcerpts)
+                }
+            } else if !speakerOnly {
+                updateVoiceProfiles(refreshCopies: false) { $0.removeRevisions(of: id) }
             }
 
             // Retention side effect: delete the raw audio + transcript file per
@@ -587,6 +623,8 @@ public final class TranscriberViewModel: ObservableObject {
         let previousTranscription = settings.transcriptionBackend
         let previousBackend = settings.summaryBackend
         let previousModel = settings.summaryModel
+        let recognizedVoices = settings.recognizeVoicesAcrossMeetings
+        let keptExcerpts = settings.keepSpeakerReviewExcerpts
         if previousBackend == .localModel { settings.lastLocalSummaryModel = previousModel }
         mutate(&settings)
         if previousTranscription != settings.transcriptionBackend && settings.transcriptionBackend == .whisper,
@@ -598,7 +636,85 @@ public final class TranscriberViewModel: ObservableObject {
         }
         if settings.summaryBackend == .localModel { settings.lastLocalSummaryModel = settings.summaryModel }
         if !settings.showToasts { toastTask?.cancel(); toastMessage = nil }
+        if recognizedVoices != settings.recognizeVoicesAcrossMeetings { voiceConsentRevision = UUID() }
+        if !settings.recognizeVoicesAcrossMeetings {
+            settings.keepSpeakerReviewExcerpts = false
+            updateVoiceProfiles(refreshCopies: false) { $0.clearPendingReview() }
+        } else if keptExcerpts && !settings.keepSpeakerReviewExcerpts {
+            updateVoiceProfiles(refreshCopies: false) { $0.clearExcerpts() }
+        }
         settingsStore?.save(settings)
+    }
+
+    // MARK: - Speaker review
+
+    public func changeSpeaker(_ reference: MeetingSpeakerReference, profileID: UUID?) {
+        guard canEditSpeaker(reference) else { return }
+        updateVoiceProfiles {
+            if let profileID { $0.link(reference, to: profileID) }
+            else { $0.unlink(reference) }
+        }
+    }
+
+    public func createVoiceProfile(for reference: MeetingSpeakerReference) {
+        guard canEditSpeaker(reference), settings.recognizeVoicesAcrossMeetings else { return }
+        updateVoiceProfiles { $0.createProfile(for: reference) }
+    }
+
+    public func dismissSpeakerReview(_ reference: MeetingSpeakerReference) {
+        updateVoiceProfiles(refreshCopies: false) { $0.dismiss(reference) }
+    }
+
+    public func undoSpeakerLink(_ reference: MeetingSpeakerReference) {
+        guard canEditSpeaker(reference) else { return }
+        updateVoiceProfiles { $0.undoLink(reference) }
+    }
+
+    public func renameVoiceProfile(_ id: UUID, to name: String) {
+        updateVoiceProfiles { $0.rename(id, to: name) }
+    }
+
+    public func deleteVoiceProfile(_ id: UUID) {
+        updateVoiceProfiles { $0.deleteProfile(id) }
+    }
+
+    public func mergeVoiceProfiles(_ source: UUID, into target: UUID) {
+        updateVoiceProfiles { $0.merge(source, into: target) }
+    }
+
+    public func undoVoiceProfileMerge(_ source: UUID) {
+        updateVoiceProfiles { $0.undoMerge(source) }
+    }
+
+    public func expireVoiceReviews() {
+        let live = meetingStore?.lastError == nil ? Set(engine.stored.map(\.id)) : nil
+        updateVoiceProfiles(refreshCopies: false) {
+            $0.prune(liveMeetings: live)
+            if !settings.recognizeVoicesAcrossMeetings { $0.clearPendingReview() }
+            if !settings.keepSpeakerReviewExcerpts { $0.clearExcerpts() }
+        }
+    }
+
+    private func canEditSpeaker(_ reference: MeetingSpeakerReference) -> Bool {
+        guard let meeting = engine.meeting(id: reference.meetingID), meeting.status == .summarized,
+              let speakers = meeting.summary?.speakerReferences else { return false }
+        return speakers.revision == reference.summaryRevision && speakers.labels[reference.speakerID] != nil
+    }
+
+    private func updateVoiceProfiles(refreshCopies: Bool = true, _ change: (inout VoiceProfileLibrary) -> Void) {
+        guard let voiceProfileStore else { return }
+        var revised = voiceProfiles
+        change(&revised)
+        guard revised != voiceProfiles else { return }
+        guard voiceProfileStore.save(revised) else {
+            voiceProfileError = "Could not save voice profile changes."
+            return
+        }
+        voiceProfiles = revised
+        voiceProfileError = nil
+        if refreshCopies, !persist() {
+            voiceProfileError = "Profile changes are saved. Some meeting text files could not be refreshed."
+        }
     }
 
     // MARK: - Live levels (driven by the UI's timer)
@@ -632,6 +748,7 @@ public final class TranscriberViewModel: ObservableObject {
             return
         }
         if engine.delete(id: id) {
+            updateVoiceProfiles(refreshCopies: false) { $0.removeRevisions(of: id) }
             processingError = nil
             showToast("Meeting deleted")
             meetings = engine.recent

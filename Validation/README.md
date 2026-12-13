@@ -37,6 +37,19 @@ audio permission. It prints
 `SKIP` for unavailable capture or speech prerequisites; those lines are not
 successful acceptance checks. All generated audio is removed on normal exit.
 
+Voice-profile validation uses temporary synthesized speech and the cached
+speaker and summary models. It checks the native embedder, clean and
+overlapping audio, and preservation of speaker references in generated actions.
+
+```bash
+bash Validation/run.sh models --voice-profiles
+```
+
+The Core harness covers profile edits, merge undo, temporary review retention,
+and managed summary text after reopening a meeting without its transcript.
+Synthetic tests exercise the integration. Cross-device false-match evaluation
+with real meetings is the gate for automatic cross-meeting linking.
+
 For isolated UI inspection:
 
 ```bash
@@ -45,6 +58,7 @@ bash Validation/run.sh preview --setup --permissions
 bash Validation/run.sh preview --setup --permissions --audio-result
 bash Validation/run.sh preview --setup --downloads
 bash Validation/run.sh preview          # seeded summary detail
+bash Validation/run.sh preview --speaker-review # pending match and a resolved speaker
 bash Validation/run.sh preview --settings # local vocabulary and settings
 bash Validation/run.sh preview --settings --cloud # cloud disclosures and key fields
 bash Validation/run.sh preview --failed # summary retry with a saved transcript

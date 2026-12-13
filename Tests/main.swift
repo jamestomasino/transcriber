@@ -2902,6 +2902,187 @@ do {
     check(MeetingPresentation.recovery(meeting).contains("summary is saved"), "file cleanup failures do not claim that summary generation failed")
 }
 
+section("Voice profile review and durable summary attribution")
+do {
+    struct ReferenceSummarizer: Summarizer {
+        let failReduction: Bool
+        func summarize(segments: [TranscriptSegment], title: String) async throws -> MeetingSummary {
+            if segments.first?.speaker == "Summary" {
+                if failReduction { throw LLMError("Fixture reduction failure") }
+                return MeetingSummary(overall: "Budget review with [[voice:1]].",
+                    decisions: ["Meeting approved the budget."])
+            }
+            if segments.contains(where: { $0.speaker == "Speaker 1" }) {
+                return MeetingSummary(overall: "[[voice:1]] will send the budget Friday.",
+                    actionItems: ["[[voice:1]] will send the budget Friday.", "Blair will publish the notes."])
+            }
+            return MeetingSummary(overall: "The meeting discussed speakers.",
+                keyPoints: ["[[voice:99]] flagged a risk."])
+        }
+    }
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("voice-profile-test-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let registryURL = root.appendingPathComponent("voice/profiles.json")
+    let index = root.appendingPathComponent("meetings.json")
+    let voices = VoiceProfileStore(url: registryURL)
+    let store = MeetingStore(url: index, voiceProfileStore: voices)
+    let engine = MeetingEngine()
+    var meeting = engine.start(title: "Planning")
+    meeting.transcript = [
+        TranscriptSegment(speaker: "Speaker 1", text: String(repeating: "Budget notes and discussion. ", count: 9), startOffset: 0, endOffset: 8),
+        TranscriptSegment(speaker: "Speaker 2", text: String(repeating: "Risk notes and discussion. ", count: 9), startOffset: 10, endOffset: 18)
+    ]
+    let pipeline = PipelineProcessor(transcriber: StubTranscriber(segs: []), diarizer: IdentityDiarizer(),
+        summarizer: ChunkingSummarizer(inner: ReferenceSummarizer(failReduction: false), transcriptBudget: 256), identifySpeakers: true)
+    let result = try await pipeline.process(meeting: meeting, audio: CapturedAudio(), report: { _ in })
+    let fallback = PipelineProcessor(transcriber: StubTranscriber(segs: []), diarizer: IdentityDiarizer(),
+        summarizer: ChunkingSummarizer(inner: ReferenceSummarizer(failReduction: true), transcriptBudget: 256), identifySpeakers: true)
+    let fallbackResult = try await fallback.process(meeting: meeting, audio: CapturedAudio(), report: { _ in })
+    let revision = result.summary.speakerReferences!.revision
+    check(result.summary.keyPoints.contains("a speaker flagged a risk."), "unknown references become generic instead of assigning another speaker")
+    check(fallbackResult.summary.renderingSpeakers([1: "Alex"]).actionItems.contains("Alex will send the budget Friday."),
+        "structural fallback keeps typed speaker references")
+    check(result.summary.renderingSpeakers([1: "Alex"]).actionItems.contains("Blair will publish the notes."),
+        "assigning a voice preserves the literal name of an action owner mentioned in the meeting")
+    meeting.summary = result.summary
+    meeting.status = .summarized
+    meeting.transcript = []
+    check(store.save([meeting]), "structured summary saves without retaining a transcript")
+    let key = MeetingSpeakerReference(meetingID: meeting.id, summaryRevision: revision, speakerID: 1)
+    let second = engine.start(title: "Follow-up")
+    var other = second
+    other.status = .summarized
+    other.summary = result.summary
+    let otherKey = MeetingSpeakerReference(meetingID: other.id, summaryRevision: revision, speakerID: 1)
+
+    let clean = VoiceEmbedding(model: "fixture", values: [1] + Array(repeating: 0, count: 191))!
+    let different = VoiceEmbedding(model: "fixture", values: [0, 1] + Array(repeating: 0, count: 190))!
+    let now = Date()
+    var library = VoiceProfileLibrary()
+    library.review(meetingID: meeting.id, summary: result.summary,
+        evidence: [VoiceEvidence(speaker: "Speaker 1", clean: [clean])], segments: result.segments,
+        storeExcerpts: true, now: now)
+    check(library.pendingReviews(for: meeting, now: now).first?.excerpts.isEmpty == false, "explicit opt-in attaches a short review excerpt")
+    library.review(meetingID: other.id, summary: result.summary,
+        evidence: [VoiceEvidence(speaker: "Speaker 1", clean: [clean])], segments: result.segments,
+        storeExcerpts: false, now: now)
+    check(library.relatedMeetingCount(for: library.pendingReviews(for: meeting, now: now).first!, now: now) == 1,
+        "a recurring unnamed voice can be reviewed before creating a profile")
+    library.dismiss(otherKey)
+    var expiry = library
+    expiry.prune(now: now.addingTimeInterval(8 * 86_400))
+    check(expiry.pendingReviews(for: meeting, now: now.addingTimeInterval(8 * 86_400)).first?.excerpts == [],
+        "review text expires before the candidate embedding")
+    expiry.prune(now: now.addingTimeInterval(31 * 86_400))
+    check(expiry.pendingReviews(for: meeting, now: now.addingTimeInterval(31 * 86_400)).isEmpty, "unused candidates expire")
+    check(library.createProfile(for: key, now: now), "a clean confirmed candidate creates an unnamed profile")
+    let first = library.linkedProfile(for: key)!
+    check(first.displayName == "Speaker Profile 001", "a new profile has a stable readable label")
+    check(library.pendingReviews(for: meeting, now: now).isEmpty, "identification purges temporary review data")
+    library.review(meetingID: other.id, summary: result.summary,
+        evidence: [VoiceEvidence(speaker: "Speaker 1", clean: [], tentative: clean)], segments: result.segments,
+        storeExcerpts: false, now: now)
+    let tentative = library.pendingReviews(for: other, now: now).first
+    check(tentative?.suggestedProfileID == first.id && tentative?.canCreateProfile == false,
+        "a noisy probe can suggest a link without becoming an enrollment sample")
+    check(library.link(otherKey, to: first.id, now: now) && library.linkedMeetingCount(for: first.id) == 2,
+        "confirming a tentative link updates both meetings without enrolling that probe")
+    let afterLink = try JSONSerialization.jsonObject(with: JSONEncoder().encode(library)) as? [String: Any]
+    let storedProfiles = afterLink?["profiles"] as? [[String: Any]]
+    check((storedProfiles?.first?["samples"] as? [[String: Any]])?.count == 1, "a confirmed noisy probe contributes zero profile samples")
+    library.rename(first.id, to: "Alex Rivera")
+    check(voices.save(library) && store.save([meeting, other]), "speaker edits save the library and refresh managed text")
+    let reloadedVoices = VoiceProfileStore(url: registryURL)
+    let reopenedStore = MeetingStore(url: index, voiceProfileStore: reloadedVoices)
+    let reopened = reopenedStore.load()
+    check(reopened.count == 2 && reopened.allSatisfy { $0.transcript.isEmpty &&
+        $0.summaryText(speakerNames: reloadedVoices.load().names(for: $0)).contains("Alex Rivera will send the budget Friday") },
+        "renaming resolves in both summaries after a restart with no transcripts")
+    let markdown = try String(contentsOf: reopened.first!.contentFiles!.summaryMarkdown!, encoding: .utf8)
+    check(markdown.contains("Alex Rivera will send the budget Friday") && !markdown.contains("[[voice:"),
+        "managed Markdown contains rendered names rather than markers")
+    let alternative = MeetingSpeakerReference(meetingID: other.id, summaryRevision: revision, speakerID: 2)
+    library.review(meetingID: other.id, summary: result.summary,
+        evidence: [VoiceEvidence(speaker: "Speaker 2", clean: [different])], segments: result.segments, storeExcerpts: false, now: now)
+    check(library.createProfile(for: alternative, now: now), "a second clean speaker gets its own profile")
+    let alternate = library.linkedProfile(for: alternative)!
+    check(library.merge(alternate.id, into: first.id) && library.linkedProfile(for: alternative)?.id == first.id,
+        "merged profiles resolve previous links without rewriting summary content")
+    library.undoMerge(alternate.id)
+    check(library.linkedProfile(for: alternative)?.id == alternate.id, "undo restores links to the original profile")
+    library.unlink(otherKey)
+    check(library.linkedProfile(for: otherKey) == nil && library.linkedProfile(for: key)?.id == first.id,
+        "unlinking one meeting keeps other references intact")
+    library.undoLink(otherKey)
+    check(library.linkedProfile(for: otherKey)?.id == first.id, "undo restores the previous meeting link")
+    library.deleteProfile(first.id)
+    check(library.names(for: meeting).isEmpty && meeting.summaryText(speakerNames: library.names(for: meeting)).contains("Speaker 1"),
+        "deletion restores the original meeting label")
+} catch { check(false, "voice profile fixture: \(error)") }
+
+section("Voice review survives normal meeting cleanup")
+do {
+    struct ProfileDiarizerFixture: VoiceEvidenceDiarizer {
+        let sample: VoiceEmbedding
+        func diarize(_ segments: [TranscriptSegment]) async throws -> [TranscriptSegment] { segments }
+        func diarize(_ segments: [TranscriptSegment], audio: CapturedAudio,
+                     report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> [TranscriptSegment] { segments }
+        func analyzeVoices(_ segments: [TranscriptSegment], audio: CapturedAudio,
+                           report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> VoiceAnalysis {
+            VoiceAnalysis(segments: segments, evidence: [VoiceEvidence(speaker: "Speaker 1", clean: [sample])])
+        }
+    }
+    struct ProfileSummaryFixture: Summarizer {
+        func summarize(segments: [TranscriptSegment], title: String) async throws -> MeetingSummary {
+            MeetingSummary(overall: "[[voice:1]] committed to send notes Friday.")
+        }
+    }
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("voice-retention-test-\(UUID())")
+    let previousRoot = RecordingsDirectory.baseDirectory
+    let recordings = root.appendingPathComponent("recordings")
+    RecordingsDirectory.baseDirectory = { recordings }
+    defer {
+        RecordingsDirectory.baseDirectory = previousRoot
+        try? FileManager.default.removeItem(at: root)
+    }
+    let profilesURL = root.appendingPathComponent("voice/profiles.json")
+    let meetingURL = root.appendingPathComponent("meetings.json")
+    let voiceStore = VoiceProfileStore(url: profilesURL)
+    let store = MeetingStore(url: meetingURL, voiceProfileStore: voiceStore)
+    var settings = AppSettings(storageDirectory: root)
+    settings.recognizeVoicesAcrossMeetings = true
+    let sample = VoiceEmbedding(model: "fixture", values: [1] + Array(repeating: 0, count: 191))!
+    let transcript = [TranscriptSegment(speaker: "Speaker 1", text: "I will send notes by Friday.", startOffset: 0, endOffset: 6)]
+    let pipeline = PipelineProcessor(transcriber: StubTranscriber(segs: transcript),
+        diarizer: ProfileDiarizerFixture(sample: sample), summarizer: ProfileSummaryFixture(), identifySpeakers: true)
+    let vm = TranscriberViewModel(capture: RecordingAudioCapture(directory: recordings),
+        processor: pipeline, settings: settings, settingsStore: .inMemory(initial: settings),
+        meetingStore: store, voiceProfileStore: voiceStore)
+    let started = await vm.startAsync(title: "Retention fixture")
+    await vm.stopAsync()
+    guard let saved = vm.meeting(id: started.id) else { throw LLMError("Voice fixture was not saved") }
+    check(saved.status == .summarized && saved.audioFileURLs.isEmpty && saved.transcript.isEmpty,
+        "normal retention clears recording and transcript with recognition enabled")
+    let reopenedVoiceStore = VoiceProfileStore(url: profilesURL)
+    let reopenedStore = MeetingStore(url: meetingURL, voiceProfileStore: reopenedVoiceStore)
+    let reopened = TranscriberViewModel(capture: RecordingAudioCapture(directory: recordings),
+        settings: settings, settingsStore: .inMemory(initial: settings),
+        meetingStore: reopenedStore, voiceProfileStore: reopenedVoiceStore)
+    if let review = reopened.voiceProfiles.pendingReviews(for: saved).first {
+        check(review.excerpts.isEmpty, "profile review does not retain text with excerpts disabled")
+        reopened.createVoiceProfile(for: review.id)
+        let profile = reopened.voiceProfiles.linkedProfile(for: review.id)!
+        reopened.renameVoiceProfile(profile.id, to: "Jordan")
+        let names = reopened.voiceProfiles.names(for: saved)
+        check(saved.summaryText(speakerNames: names).contains("Jordan committed to send notes Friday"),
+            "a restarted app names the speaker after the original artifacts are gone")
+    } else {
+        check(false, "the completed meeting keeps its pending voice review on relaunch")
+    }
+} catch { check(false, "voice retention fixture: \(error)") }
+
 // MARK: - Report
 print("\n\(passed) passed, \(failed) failed")
 if failed > 0 {

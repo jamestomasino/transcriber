@@ -76,6 +76,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var whisperModel: String
     public var language: String
     public var transcriptionVocabulary: String
+    public var recognizeVoicesAcrossMeetings: Bool = false
+    public var keepSpeakerReviewExcerpts: Bool = false
 
     // Summary
     public var summaryBackend: SummaryBackend
@@ -149,6 +151,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case transcriptionBackend, whisperModel, language, transcriptionVocabulary
         case summaryBackend, summaryModel, lastLocalSummaryModel, promptOverride
         case showToasts, notifyOnSummary
+        case recognizeVoicesAcrossMeetings, keepSpeakerReviewExcerpts
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +175,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastLocalSummaryModel = try d.decodeIfPresent(String.self, forKey: .lastLocalSummaryModel)
             ?? (summaryBackend == .localModel ? summaryModel : SummaryModelCatalog.defaultID)
         promptOverride = try d.decodeIfPresent(String.self, forKey: .promptOverride)
+        recognizeVoicesAcrossMeetings = try d.decodeIfPresent(Bool.self, forKey: .recognizeVoicesAcrossMeetings) ?? false
+        keepSpeakerReviewExcerpts = try d.decodeIfPresent(Bool.self, forKey: .keepSpeakerReviewExcerpts) ?? false
         showToasts = try d.decodeIfPresent(Bool.self, forKey: .showToasts) ?? def.showToasts
         notifyOnSummary = try d.decodeIfPresent(Bool.self, forKey: .notifyOnSummary) ?? def.notifyOnSummary
     }

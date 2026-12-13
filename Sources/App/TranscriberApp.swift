@@ -33,7 +33,10 @@ struct TranscriberApp: App {
         // or Application Support for saved settings with the legacy nil path.
         // settings.json itself always lives in Application Support so the app
         // can find it on launch regardless of the data location.
-        let meetingStore = MeetingStore(url: StorageDirectory.meetingsURL(settings: settings))
+        let voiceProfilesURL = Self.settingsURL.deletingLastPathComponent()
+            .appendingPathComponent("Voice Profiles", isDirectory: true).appendingPathComponent("profiles.json")
+        let voiceProfileStore = VoiceProfileStore(url: voiceProfilesURL)
+        let meetingStore = MeetingStore(url: StorageDirectory.meetingsURL(settings: settings), voiceProfileStore: voiceProfileStore)
         // Keep recordings and history on the same root for the whole session.
         // A location change in Settings takes effect on the next launch.
         RecordingsDirectory.baseDirectory = { StorageDirectory.recordingsURL(settings: settings) }
@@ -45,6 +48,7 @@ struct TranscriberApp: App {
             settings: settings,
             settingsStore: settingsStore,
             meetingStore: meetingStore,
+            voiceProfileStore: voiceProfileStore,
             startupError: storageError,
             // Rebuild the pipeline from the *current* settings at run time so
             // switching backend / model in Settings takes effect on the next

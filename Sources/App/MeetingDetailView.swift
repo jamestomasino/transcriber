@@ -50,6 +50,10 @@ struct MeetingDetailView: View {
                     }
                     summaryBody(saved)
                 }
+                if let meeting = live, meeting.status == .summarized,
+                   let references = meeting.summary?.speakerReferences {
+                    SpeakerReviewView(vm: vm, meeting: meeting, references: references)
+                }
                 if let t = live?.transcript, !t.isEmpty {
                     Divider()
                     transcriptBody(t)
@@ -116,7 +120,8 @@ struct MeetingDetailView: View {
     // MARK: - Summary body
 
     @ViewBuilder
-    private func summaryBody(_ s: MeetingSummary) -> some View {
+    private func summaryBody(_ summary: MeetingSummary) -> some View {
+        let s = summary.renderingSpeakers(live.map { vm.voiceProfiles.names(for: $0) } ?? [:])
         SectionText("Summary")
         if s.transcriptWasCapped {
             Label("This meeting was long, so the summary reflects only the opening and closing of the transcript (the middle was omitted).",
@@ -165,11 +170,12 @@ struct MeetingDetailView: View {
 
     @ViewBuilder
     private func transcriptBody(_ segments: [TranscriptSegment]) -> some View {
+        let names = live.map { vm.voiceProfiles.names(for: $0) } ?? [:]
         SectionText("Transcript")
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(TranscriptCleanup.readable(segments).enumerated()), id: \.offset) { _, seg in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(seg.speaker)
+                    Text(seg.speakerReferenceID.flatMap { names[$0] } ?? seg.speaker)
                         .font(.callout.bold())
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 92, alignment: .leading)
@@ -280,7 +286,7 @@ struct MeetingDetailView: View {
             }
             if let s = live?.summary, !s.overall.isEmpty {
                 Button {
-                    copy(text: live?.summaryText() ?? "", label: "Summary")
+                    copy(text: live.map { $0.summaryText(speakerNames: vm.voiceProfiles.names(for: $0)) } ?? "", label: "Summary")
                 } label: {
                     Label(copied == "Summary" ? "Copied" : "Copy summary",
                           systemImage: "doc.on.doc")
@@ -288,7 +294,7 @@ struct MeetingDetailView: View {
             }
             if let t = live?.transcript, !t.isEmpty {
                 Button {
-                    copy(text: live?.transcriptText() ?? "", label: "Transcript")
+                    copy(text: live.map { $0.transcriptText(speakerNames: vm.voiceProfiles.names(for: $0)) } ?? "", label: "Transcript")
                 } label: {
                     Label(copied == "Transcript" ? "Copied" : "Copy transcript",
                           systemImage: "doc.on.doc")

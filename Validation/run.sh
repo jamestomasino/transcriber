@@ -5,8 +5,8 @@ MODE="${1:-live}"
 case "$MODE" in
   background) APP_SRC=(Sources/App/BackgroundResourceMonitor.swift Sources/App/LocalModelAssets.swift Sources/App/SummaryModelManager.swift Sources/App/HTTPClient.swift Sources/App/WhisperTranscriber.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift); ENTRY=Validation/BackgroundChecks.swift ;;
   live) APP_SRC=(Sources/App/AudioDevices.swift Sources/App/RealAudioCapture.swift Sources/App/SystemAudioTap.swift Sources/App/LocalTranscriber.swift Sources/App/LocalSummarizer.swift); ENTRY=Validation/LiveChecks.swift ;;
-  models) APP_SRC=(Sources/App/LocalModelAssets.swift Sources/App/SummaryModelManager.swift Sources/App/HTTPClient.swift Sources/App/WhisperTranscriber.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift); ENTRY=Validation/LocalInferenceChecks.swift ;;
-  preview) APP_SRC=(Sources/App/LocalModelAssets.swift Sources/App/SummaryModelManager.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/LocalModelSetupView.swift Sources/App/LocalSpeakerDiarizer.swift Sources/App/WhisperTranscriber.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift Sources/App/ContentView.swift Sources/App/MeetingDetailView.swift Sources/App/SettingsView.swift Sources/App/Notifications.swift Sources/App/OnboardingView.swift Sources/App/AudioTest.swift Sources/App/RealAudioCapture.swift Sources/App/SystemAudioTap.swift Sources/App/AudioDevices.swift Sources/App/HTTPClient.swift); ENTRY=Validation/Preview.swift ;;
+  models) APP_SRC=(Sources/App/LocalModelAssets.swift Sources/App/SummaryModelManager.swift Sources/App/HTTPClient.swift Sources/App/WhisperTranscriber.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift Sources/App/LocalSpeakerDiarizer.swift Sources/App/VoiceEmbeddingExtractor.swift); ENTRY=Validation/LocalInferenceChecks.swift ;;
+  preview) APP_SRC=(Sources/App/LocalModelAssets.swift Sources/App/SummaryModelManager.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/LocalModelSetupView.swift Sources/App/LocalSpeakerDiarizer.swift Sources/App/VoiceEmbeddingExtractor.swift Sources/App/WhisperTranscriber.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift Sources/App/ContentView.swift Sources/App/MeetingDetailView.swift Sources/App/SpeakerReviewView.swift Sources/App/SettingsView.swift Sources/App/Notifications.swift Sources/App/OnboardingView.swift Sources/App/AudioTest.swift Sources/App/RealAudioCapture.swift Sources/App/SystemAudioTap.swift Sources/App/AudioDevices.swift Sources/App/HTTPClient.swift); ENTRY=Validation/Preview.swift ;;
   *) echo 'Usage: bash Validation/run.sh live [--system-audio] | preview [--empty]' >&2; exit 1 ;;
 esac
 if [ ! -f build/sdk-path ]; then bash build.sh test; fi
@@ -24,7 +24,7 @@ if [ "$MODE" = live ]; then
     -Xlinker "$LIVE_PLIST")
 fi
 swiftc -parse-as-library -target "$(uname -m)-apple-macosx14.0" -sdk "$VALIDATION_SDK" \
-  -I Sources/CWhisper/include "${LINK_FLAGS[@]}" -o "$BIN" Sources/Core/*.swift "${APP_SRC[@]}" "$ENTRY"
+  -I Sources/CWhisper/include -I Sources/CSherpa/include "${LINK_FLAGS[@]}" -o "$BIN" Sources/Core/*.swift "${APP_SRC[@]}" "$ENTRY"
 if [ "$MODE" = live ] || [ "$MODE" = models ] || [ "$MODE" = background ]; then
   "$BIN" "${@:2}"
 else

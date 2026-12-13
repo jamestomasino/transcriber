@@ -360,8 +360,13 @@ Speaker matching groups returning voices across the entire recording, rather
 than treating each pause as another person. Count detection is automatic; the
 product has no speaker-count picker or update-speaker button. Legacy saved count
 hints are ignored. An internal diagnostic can update labels without repeating
-transcription or summarization. Clusters do not identify participants by name. Profiles
-are transient within the inference process and are not saved across meetings.
+transcription or summarization. By default, clusters are transient and scoped to
+one meeting. Enabling **Recognize voices across meetings** uses the same TitaNet
+weights and the pinned sherpa-onnx embedding interface on the Mac. It can suggest
+profile links for review beside the summary. Only confirmed, eligible examples
+can enter a profile. Temporary candidate embeddings expire after 30 days and
+separately opted-in identification excerpts expire after seven days. Automatic
+cross-meeting linking remains gated on false-match evaluation.
 
 Speaker-only updates require retained audio and transcript. They preserve every
 transcript word and timestamp and the existing summary. Failures preserve the

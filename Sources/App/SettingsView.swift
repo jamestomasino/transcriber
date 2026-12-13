@@ -198,6 +198,25 @@ struct SettingsView: View {
                 Section("On-device downloads") { LocalModelSetupView(vm: vm) }
             }
 
+            if !initialSetup {
+                Section("Voice recognition") {
+                    Toggle("Recognize voices across meetings", isOn: binding(\.recognizeVoicesAcrossMeetings))
+                        .disabled(!externalActionsEnabled)
+                    Text("Available with Whisper and Apple Speech. Voice profiles stay on this Mac. Review suggestions beside the summary.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if vm.settings.recognizeVoicesAcrossMeetings {
+                        Toggle("Keep short excerpts to help identify speakers", isOn: binding(\.keepSpeakerReviewExcerpts))
+                            .disabled(!externalActionsEnabled)
+                        Text("Excerpts expire after seven days, even when the full transcript is deleted sooner.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !vm.voiceProfiles.availableProfiles.isEmpty {
+                        DisclosureGroup("Saved voice profiles") { VoiceProfileSettings(vm: vm) }
+                    }
+                    if let error = vm.voiceProfileError { Text(error).font(.caption).foregroundStyle(.orange) }
+                }
+            }
+
             Section("General") {
                 if !initialSetup { Toggle("Show brief status messages", isOn: binding(\.showToasts)) }
                 Toggle("Notify when a summary is ready", isOn: binding(\.notifyOnSummary))

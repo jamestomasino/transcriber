@@ -4,6 +4,7 @@ import Foundation
 /// behind this seam; inMemory() never creates artifacts or assigns disk paths.
 public final class MeetingStore: @unchecked Sendable {
     private let url: URL
+    private let voiceProfileStore: VoiceProfileStore?
     private let lock = NSRecursiveLock()
     private var cache: [Meeting]?
     private var memoryOnly = false
@@ -18,7 +19,10 @@ public final class MeetingStore: @unchecked Sendable {
     private enum StorageError: Error { case invalidLocation, missingContent }
     private var root: URL { url.deletingLastPathComponent() }
 
-    public init(url: URL) { self.url = url }
+    public init(url: URL, voiceProfileStore: VoiceProfileStore? = nil) {
+        self.url = url
+        self.voiceProfileStore = voiceProfileStore
+    }
     public static func inMemory(initial: [Meeting] = []) -> MeetingStore {
         let store = MeetingStore(url: FileManager.default.temporaryDirectory
             .appendingPathComponent("transcriber-meetings-\(UUID().uuidString).json"))
@@ -156,17 +160,19 @@ public final class MeetingStore: @unchecked Sendable {
         }
         do {
             var stored = meetings
+            let voices = voiceProfileStore?.load()
             for i in stored.indices {
                 var meeting = stored[i]
                 if let existing = meeting.contentFiles { try validate(existing, meeting: meeting) }
                 if meeting.deletionPending && meeting.contentFiles != nil { continue }
                 var files = meeting.contentFiles ?? MeetingContentFiles(stem: stem(for: meeting))
                 try validate(files, meeting: meeting)
+                let speakerNames = voices?.names(for: meeting) ?? [:]
                 if let summary = meeting.summary {
                     files.summaryJSON = location("summaries", files.stem, "json")
                     files.summaryMarkdown = location("summaries", files.stem, "md")
                     files.summaryRevision = try payload(summary, at: files.summaryJSON!, id: meeting.id)
-                    try write(Data(("# \(meeting.title)\n\n" + meeting.summaryText() + "\n").utf8), to: files.summaryMarkdown!)
+                    try write(Data(("# \(meeting.title)\n\n" + meeting.summaryText(speakerNames: speakerNames) + "\n").utf8), to: files.summaryMarkdown!)
                 } else if files.summaryJSON != nil {
                     throw StorageError.missingContent
                 }
@@ -174,7 +180,7 @@ public final class MeetingStore: @unchecked Sendable {
                     files.transcriptJSON = location("transcripts", files.stem, "json")
                     files.transcriptText = location("transcripts", files.stem, "txt")
                     files.transcriptRevision = try payload(meeting.transcript, at: files.transcriptJSON!, id: meeting.id)
-                    try write(Data(("# \(meeting.title)\n\n" + meeting.transcriptText() + "\n").utf8), to: files.transcriptText!)
+                    try write(Data(("# \(meeting.title)\n\n" + meeting.transcriptText(speakerNames: speakerNames) + "\n").utf8), to: files.transcriptText!)
                 } else {
                     // Clearing existing content is authorized only by a durable
                     // retention decision. Missing files must not silently vanish

@@ -32,6 +32,9 @@ CORE_SRC=(
   Sources/Core/Settings.swift
   Sources/Core/HTTP.swift
   Sources/Core/Summary.swift
+  Sources/Core/SpeakerReferences.swift
+  Sources/Core/VoiceProfiles.swift
+  Sources/Core/VoiceProfileStore.swift
   Sources/Core/LLM.swift
   Sources/Core/CloudTranscriber.swift
 )
@@ -40,6 +43,7 @@ APP_SRC=(
   Sources/App/AppStorage.swift
   Sources/App/ContentView.swift
   Sources/App/MeetingDetailView.swift
+  Sources/App/SpeakerReviewView.swift
   Sources/App/SettingsView.swift
   Sources/App/RealAudioCapture.swift
   Sources/App/SystemAudioTap.swift
@@ -57,6 +61,7 @@ APP_SRC=(
   Sources/App/SummarySectionStore.swift
   Sources/App/SummaryModelManager.swift
   Sources/App/LocalSpeakerDiarizer.swift
+  Sources/App/VoiceEmbeddingExtractor.swift
   Sources/App/LocalModelSetupView.swift
   Sources/App/ProcessorFactory.swift
   Sources/App/Notifications.swift
@@ -105,7 +110,7 @@ build_app_with_sdk() {
   swiftc \
     -O \
     -parse-as-library \
-    -I Sources/CWhisper/include \
+    -I Sources/CWhisper/include -I Sources/CSherpa/include \
     -target "$TARGET" \
     -sdk "$sdk" \
     -module-name "$APP_NAME" \
@@ -139,8 +144,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>      <string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
-    <key>CFBundleShortVersionString</key> <string>0.2.0</string>
-    <key>CFBundleVersion</key>         <string>2</string>
+    <key>CFBundleShortVersionString</key> <string>0.3.0</string>
+    <key>CFBundleVersion</key>         <string>3</string>
     <key>LSMinimumSystemVersion</key>  <string>${MIN_MACOS}</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>NSPrincipalClass</key>        <string>NSApplication</string>
@@ -288,9 +293,9 @@ if [ "$MODE" = "test" ]; then
   echo "==> Running test executable"
   "${BUILD}/tests"
   echo "==> Building + running media checks"
-  swiftc -parse-as-library -I Sources/CWhisper/include -target "$TARGET" -sdk "${WORKING_SDK:-$DEFAULT_SDK}" \
+  swiftc -parse-as-library -I Sources/CWhisper/include -I Sources/CSherpa/include -target "$TARGET" -sdk "${WORKING_SDK:-$DEFAULT_SDK}" \
     -o "${BUILD}/app-checks" "${CORE_SRC[@]}" \
-    Sources/App/AppStorage.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift Sources/App/SystemAudioTap.swift Sources/App/LocalModelAssets.swift Sources/App/WhisperTranscriber.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/SummaryModelManager.swift Sources/App/HTTPClient.swift Sources/App/LocalSpeakerDiarizer.swift Validation/AppChecks.swift
+    Sources/App/AppStorage.swift Sources/App/AudioPreparation.swift Sources/App/LocalTranscriber.swift Sources/App/SystemAudioTap.swift Sources/App/LocalModelAssets.swift Sources/App/WhisperTranscriber.swift Sources/App/LocalSummaryServer.swift Sources/App/SummarySectionStore.swift Sources/App/SummaryModelManager.swift Sources/App/HTTPClient.swift Sources/App/LocalSpeakerDiarizer.swift Sources/App/VoiceEmbeddingExtractor.swift Validation/AppChecks.swift
   "${BUILD}/app-checks"
   echo
   echo "    Tests: ${BUILD}/tests"

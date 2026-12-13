@@ -53,6 +53,10 @@ struct LocalInferenceChecks {
             print("✓ The real cached summary model passes the new switch-time local check; no settings or weights were removed")
             return
         }
+        if arguments.contains("--voice-profiles") {
+            try await checkVoiceProfiles()
+            return
+        }
         let skipWhisper = arguments.contains("--summary-only")
         let skipSummary = arguments.contains("--whisper-only")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("transcriber-local-check-\(UUID().uuidString)")
@@ -117,6 +121,65 @@ struct LocalInferenceChecks {
         getrusage(RUSAGE_SELF, &usage)
         print("Host peak resident memory MB: \(usage.ru_maxrss / 1_048_576)")
     }
+    static func checkVoiceProfiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("transcriber-voice-check-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = try await SpeakerAssets.prepare()
+        let library = try await SpeakerAssets.verifiedEmbeddingLibrary()
+        let source = [
+            "I will send the revised budget by Friday morning. We also agreed to include a clear explanation of the expenses.",
+            "I will prepare the workshop agenda by Tuesday. Please include our timeline and the policy decisions from the meeting."
+        ]
+        func fixture(_ index: Int, voice: String) throws -> (URL, [Float]) {
+            let original = root.appendingPathComponent("fixture-\(index).aiff")
+            let wave = root.appendingPathComponent("fixture-\(index).wav")
+            let say = Process()
+            say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            say.arguments = ["-v", voice, "-r", "150", "-o", original.path, source[index % source.count]]
+            try say.run()
+            say.waitUntilExit()
+            guard say.terminationStatus == 0 else { throw LocalInferenceError("Could not synthesize the speaker fixture.") }
+            try LocalSpeakerDiarizer.prepareWave(input: original, output: wave)
+            return (wave, try WhisperAudio.readSection(AVAudioFile(forReading: wave), seconds: 10))
+        }
+
+        let first = try fixture(0, voice: "Daniel")
+        let same = try fixture(1, voice: "Daniel")
+        let other = try fixture(2, voice: "Fred")
+        let extractor = try VoiceEmbeddingExtractor(libraryURL: library, model: assets.embedding)
+        guard let a = extractor.embedding(for: first.1), let b = extractor.embedding(for: same.1),
+              let c = extractor.embedding(for: other.1), let related = a.similarity(to: b),
+              let unrelated = a.similarity(to: c), related > unrelated else {
+            throw LocalInferenceError("The native voice extractor did not distinguish the synthetic voices.")
+        }
+        let turns = [SpeakerTurn(start: 0, end: 10, speaker: 0)]
+        let segments = [TranscriptSegment(speaker: "Speaker 1", text: source[0], startOffset: 0, endOffset: 10)]
+        let clean = try MeetingVoiceEvidence.extract(wave: first.0, turns: turns, segments: segments, library: library, model: assets.embedding)
+        let overlap = try MeetingVoiceEvidence.extract(wave: first.0,
+            turns: turns + [SpeakerTurn(start: 2, end: 6, speaker: 1)], segments: segments, library: library, model: assets.embedding)
+        guard clean.first?.clean.isEmpty == false, overlap.first?.clean.isEmpty == true,
+              !MeetingVoiceEvidence.isClear(speech: Array(repeating: 1, count: 160_000)) else {
+            throw LocalInferenceError("Voice evidence did not admit clear speech and exclude overlapping or clipped audio.")
+        }
+        print("✓ Native voice extraction admits speech and keeps overlapping clips out of enrollment")
+
+        let tagged = Summary.identifySpeakers(in: [
+            TranscriptSegment(speaker: "Speaker 1", text: "I will send the revised budget by Friday. I recommend a thirty percent reserve."),
+            TranscriptSegment(speaker: "Speaker 2", text: "I will publish the agenda by Tuesday. Blair is already maintaining the project tracker.")
+        ])
+        let raw = try await DownloadedModelSummarizer(modelID: SummaryModelCatalog.defaultID)
+            .summarize(segments: tagged, title: "Budget planning fixture")
+        var saved = raw
+        saved.saveSpeakerReferences(from: tagged)
+        let actions = saved.renderingSpeakers([1: "Alex Rivera", 2: "Jamie Chen"]).actionItems.joined(separator: " ").lowercased()
+        guard (actions.contains("alex rivera") || actions.contains("jamie chen")),
+              actions.contains("friday"), actions.contains("tuesday") else {
+            throw LocalInferenceError("The local summary model did not retain speaker references and deadlines in its actions.")
+        }
+        print("✓ Cached summary model produces durable speaker references and preserves deadlines")
+    }
+
 }
 
 private struct FirstMinuteTranscriber: Transcriber {

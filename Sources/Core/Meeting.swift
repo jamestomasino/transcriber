@@ -45,6 +45,7 @@ public struct TranscriptSegment: Codable, Equatable, Sendable {
     /// Origin of an overlapping ASR audio section; absent for legacy/provider
     /// transcripts. This is timing provenance, never a speaker identity.
     public var audioSectionStart: TimeInterval?
+    public var speakerReferenceID: Int?
 
     public init(
         speaker: String,
@@ -114,6 +115,7 @@ public struct MeetingSummary: Codable, Equatable, Sendable {
     /// omitted). Persisted with the summary because the transcript itself is
     /// deleted by default — this is the durable record that the view is partial.
     public var transcriptWasCapped: Bool
+    public var speakerReferences: SummarySpeakerReferences?
 
     public init(
         overall: String,
@@ -137,7 +139,7 @@ public struct MeetingSummary: Codable, Equatable, Sendable {
     // transcriptWasCapped) still loads, defaulting to false.
     private enum CodingKeys: String, CodingKey {
         case overall, keyPoints, decisions, actionItems, generatedAt, model
-        case transcriptWasCapped
+        case transcriptWasCapped, speakerReferences
     }
 
     public init(from decoder: Decoder) throws {
@@ -149,6 +151,7 @@ public struct MeetingSummary: Codable, Equatable, Sendable {
         generatedAt = try d.decodeIfPresent(Date.self, forKey: .generatedAt) ?? Date(timeIntervalSince1970: 0)
         model = try d.decodeIfPresent(String.self, forKey: .model) ?? ""
         transcriptWasCapped = try d.decodeIfPresent(Bool.self, forKey: .transcriptWasCapped) ?? false
+        speakerReferences = try d.decodeIfPresent(SummarySpeakerReferences.self, forKey: .speakerReferences)
     }
 }
 
@@ -278,8 +281,8 @@ public extension Meeting {
     /// decisions + action items). Empty string when there is no summary. When
     /// the transcript was capped (very long recording), a note is prepended so
     /// the copied text carries the caveat that this is a partial view.
-    func summaryText() -> String {
-        guard let s = summary else { return "" }
+    func summaryText(speakerNames: [Int: String] = [:]) -> String {
+        guard let s = summary?.renderingSpeakers(speakerNames) else { return "" }
         var lines: [String] = []
         if s.transcriptWasCapped {
             lines.append("Note: this meeting was long, so the summary reflects only the opening and closing of the transcript (the middle was omitted).")
@@ -307,8 +310,11 @@ public extension Meeting {
     /// A plain-text rendering of the transcript ("Speaker: text" per segment).
     /// Empty string when there is no transcript (e.g. it was deleted by
     /// retention).
-    func transcriptText() -> String {
-        TranscriptCleanup.readable(transcript).map { "[\($0.speaker)] \($0.text)" }.joined(separator: "\n")
+    func transcriptText(speakerNames: [Int: String] = [:]) -> String {
+        TranscriptCleanup.readable(transcript).map {
+            let name = $0.speakerReferenceID.flatMap { speakerNames[$0] } ?? $0.speaker
+            return "[\(name)] \($0.text)"
+        }.joined(separator: "\n")
     }
 }
 

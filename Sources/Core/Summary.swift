@@ -11,7 +11,12 @@ import Foundation
 public enum Summary {
     /// Build the transcript text from speaker-labeled segments.
     public static func transcriptText(_ segments: [TranscriptSegment]) -> String {
-        segments.map { "\($0.speaker): \($0.text)" }.joined(separator: "\n")
+        let hasSpeakerIDs = segments.contains { $0.speakerReferenceID != nil }
+        return segments.map {
+            let label = $0.speakerReferenceID.map(SummarySpeakerReferences.marker) ?? $0.speaker
+            let text = hasSpeakerIDs ? $0.text.replacingOccurrences(of: "[[voice:", with: "[voice:") : $0.text
+            return "\(label): \(text)"
+        }.joined(separator: "\n")
     }
 
     /// The character budget a transcript is fit into before it goes to the LLM.
@@ -77,6 +82,8 @@ public enum Summary {
         rationale in the same entry. Never create standalone rationale entries or
         entries saying that no decisions were made. Put proposals in key_points.
         Array entries are examples of content, not a limit on the number of entries.
+
+        \(speakerInstructions(for: transcript))
 
         Meeting title: \(title.isEmpty ? "(untitled)" : title)
         <transcript>

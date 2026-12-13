@@ -1,0 +1,4 @@
+module CSherpa {
+    header "CSherpa.h"
+    export *
+}

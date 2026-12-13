@@ -54,6 +54,8 @@ public final class LocalSummarizer: Summarizer, @unchecked Sendable {
         and by when if stated. Include all substantive details, not just topic names.
         Use only the transcript below; leave absent categories empty.
 
+        \(Summary.speakerInstructions(for: rawTranscript))
+
         Transcript:
         \(rawTranscript)
         """
@@ -115,7 +117,7 @@ public final class LocalSummarizer: Summarizer, @unchecked Sendable {
             throw LocalSummaryError("The local model returned no summary. Audio was kept; retry or choose another backend.")
         }
         summary.model = "Apple Intelligence"
-        return summary
+        return Summary.validatedSpeakerMarkers(summary, transcript: rawTranscript)
         #else
         throw LocalSummaryError("This build does not include Apple Intelligence support. Use OpenAI or Anthropic, or build with a macOS 26 SDK.")
         #endif

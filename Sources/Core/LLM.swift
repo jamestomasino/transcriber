@@ -43,9 +43,10 @@ public struct OpenAISummarizer: Summarizer {
             throw LLMError("No OpenAI API key set. Add one in Settings → Summary.")
         }
         let rawTranscript = Summary.transcriptText(segments)
+        let fittedTranscript = Summary.fitTranscript(rawTranscript)
         let prompt = Summary.prompt(
             title: title,
-            transcript: Summary.fitTranscript(rawTranscript)
+            transcript: fittedTranscript
         )
         let body: [String: Any] = [
             "model": model,
@@ -69,7 +70,7 @@ public struct OpenAISummarizer: Summarizer {
         }
         var summary = try Summary.parseResponse(content, transcriptWasCapped: !Summary.transcriptFits(rawTranscript))
         summary.model = model
-        return summary
+        return Summary.validatedSpeakerMarkers(summary, transcript: fittedTranscript)
     }
 }
 
@@ -98,9 +99,10 @@ public struct AnthropicSummarizer: Summarizer {
             throw LLMError("No Anthropic API key set. Add one in Settings → Summary.")
         }
         let rawTranscript = Summary.transcriptText(segments)
+        let fittedTranscript = Summary.fitTranscript(rawTranscript)
         let prompt = Summary.prompt(
             title: title,
-            transcript: Summary.fitTranscript(rawTranscript)
+            transcript: fittedTranscript
         )
         let body: [String: Any] = [
             "model": model,
@@ -127,7 +129,7 @@ public struct AnthropicSummarizer: Summarizer {
         }
         var summary = try Summary.parseResponse(text, transcriptWasCapped: !Summary.transcriptFits(rawTranscript))
         summary.model = model
-        return summary
+        return Summary.validatedSpeakerMarkers(summary, transcript: fittedTranscript)
     }
 }
 
@@ -154,9 +156,10 @@ public struct LocalJSONSummarizer: Summarizer {
         ]
     }
     public func summarize(segments: [TranscriptSegment], title: String) async throws -> MeetingSummary {
+        let rawTranscript = Summary.transcriptText(segments)
         let messages = [
             ["role": "system", "content": Self.systemInstruction],
-            ["role": "user", "content": Summary.prompt(title: title, transcript: Summary.transcriptText(segments))]
+            ["role": "user", "content": Summary.prompt(title: title, transcript: rawTranscript)]
         ]
         if let countTokens, try await countTokens(messages) + maximumOutputTokens + 128 > SummaryModelCatalog.contextTokens {
             let count = Summary.transcriptText(segments).count
@@ -190,6 +193,6 @@ public struct LocalJSONSummarizer: Summarizer {
         }
         var summary = try Summary.parseResponse(text)
         summary.model = model
-        return summary
+        return Summary.validatedSpeakerMarkers(summary, transcript: rawTranscript)
     }
 }

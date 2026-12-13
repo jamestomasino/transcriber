@@ -27,7 +27,7 @@ final class SummarySectionStore: @unchecked Sendable {
     static func key(modelHash: String, title: String, segments: [TranscriptSegment], maximumOutputTokens: Int) throws -> String {
         // Bump the namespace whenever prompt, schema, chunking or sampling
         // semantics change. Include the complete ordered request text, not IDs.
-        let object: [String: Any] = ["version": "meeting-notes-v1-temp0.1-nothinking-schema1",
+        let object: [String: Any] = ["version": "meeting-notes-v2-temp0.1-nothinking-schema1-speaker-markers",
             "model": modelHash, "title": title, "transcript": Summary.transcriptText(segments),
             "prompt": Summary.prompt(title: title, transcript: Summary.transcriptText(segments)),
             "systemInstruction": LocalJSONSummarizer.systemInstruction,

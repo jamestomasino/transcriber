@@ -21,10 +21,19 @@ struct SpeakerAssets: Sendable {
     static let runtimeRoot = "sherpa-onnx-v1.13.8-osx-x64-shared-no-tts"
     #endif
 
+    private static let runtimeMembers = ["bin/sherpa-onnx-offline-speaker-diarization", "lib/libonnxruntime.dylib"]
+    static let embeddingLibrary = "lib/libsherpa-onnx-c-api.dylib"
+
+    static func verifiedEmbeddingLibrary() async throws -> URL {
+        let folder = try await LocalModelAssets.shared.speakerArchive(runtime, member: runtimeRoot,
+            required: runtimeMembers + [embeddingLibrary])
+        return folder.appendingPathComponent(embeddingLibrary)
+    }
+
     static func prepare() async throws -> SpeakerAssets {
         let cache = LocalModelAssets.shared
         let runtimeFolder = try await cache.speakerArchive(runtime, member: runtimeRoot,
-            required: ["bin/sherpa-onnx-offline-speaker-diarization", "lib/libonnxruntime.dylib"])
+            required: runtimeMembers)
         let segmentationFolder = try await cache.speakerArchive(SpeakerModelCatalog.segmentation,
             member: "sherpa-onnx-pyannote-segmentation-3-0", required: ["model.onnx", "LICENSE"])
         let embedding = try await cache.ensure(SpeakerModelCatalog.embedding)
@@ -71,7 +80,7 @@ extension LocalModelAssets {
 
 /// Real acoustic segmentation + embeddings + meeting-wide clustering. The
 /// native helper sees only a managed transient WAV, never a transcript or key.
-struct LocalSpeakerDiarizer: AudioDiarizer {
+struct LocalSpeakerDiarizer: VoiceEvidenceDiarizer {
     var modelAdmission: @Sendable () async throws -> Void = {}
     func diarize(_ segments: [TranscriptSegment]) async throws -> [TranscriptSegment] {
         throw LocalInferenceError("Voice matching requires the retained meeting audio.")
@@ -79,8 +88,19 @@ struct LocalSpeakerDiarizer: AudioDiarizer {
 
     func diarize(_ segments: [TranscriptSegment], audio: CapturedAudio,
                  report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> [TranscriptSegment] {
-        guard !segments.isEmpty else { return [] }
+        try await analyze(segments, audio: audio, includeEvidence: false, report: report).segments
+    }
+
+    func analyzeVoices(_ segments: [TranscriptSegment], audio: CapturedAudio,
+                       report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> VoiceAnalysis {
+        try await analyze(segments, audio: audio, includeEvidence: true, report: report)
+    }
+
+    private func analyze(_ segments: [TranscriptSegment], audio: CapturedAudio, includeEvidence: Bool,
+                         report: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> VoiceAnalysis {
+        guard !segments.isEmpty else { return VoiceAnalysis(segments: []) }
         let assets = try await SpeakerAssets.prepare()
+        let library = includeEvidence ? try? await SpeakerAssets.verifiedEmbeddingLibrary() : nil
         return try await LocalInferenceQueue.shared.run {
             try await modelAdmission()
             let files = [AudioSource.mic, .system].compactMap { audio.fileURLs[$0] }
@@ -109,8 +129,15 @@ struct LocalSpeakerDiarizer: AudioDiarizer {
             guard labeled.contains(where: { $0.speaker != SpeakerAlignment.unknownSpeaker }) else {
                 throw LocalInferenceError("No speaker voices could be matched. The previous transcript and summary were kept.")
             }
+            var evidence: [VoiceEvidence] = []
+            if let library {
+                try await modelAdmission()
+                evidence = (try? MeetingVoiceEvidence.extract(wave: wave, turns: turns, segments: labeled,
+                    library: library, model: assets.embedding)) ?? []
+                try Task.checkCancellation()
+            }
             report(ProcessingProgress(stage: .diarizing, fraction: 1))
-            return labeled
+            return VoiceAnalysis(segments: labeled, evidence: evidence)
         }
     }
 

@@ -71,6 +71,7 @@ public enum ProcessorFactory {
             language: settings.language,
             speakerAttribution: settings.transcriptionBackend == .deepgram ? .provider : .voiceClustering,
             audioPreparer: settings.transcriptionBackend == .deepgram ? nil : SharedLocalAudioPreparation(),
+            identifySpeakers: settings.recognizeVoicesAcrossMeetings,
             stageAdmission: { try await scheduling?.checkpoint() }
         )
     }
